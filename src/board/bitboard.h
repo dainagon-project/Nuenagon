@@ -469,7 +469,8 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
     int us = pos.turn;
     int opp = 1 - us;
     Bitboard target_sq = pos.targets(us);
-    Bitboard empty_sq = ~pos.occupied();
+    const Bitboard occ = pos.occupied();
+    Bitboard empty_sq = ~occ;
 
     // 【歩の移動】
     Bitboard pawns = pos.type_bb[PAWN] & pos.color_bb[us];
@@ -571,14 +572,13 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
     while (golds) {
         int from = golds.pop_lsb();
         Bitboard attacks = GOLD_ATTACKS[us][from] & target_sq;
+        // from のマスにある駒の「本当の種類」（金・と金・成香・成桂・成銀のどれか）。マスごとに1回だけ調べる
+        const int real_type = pos.type_bb[PROM_PAWN].test(from) ? PROM_PAWN
+                            : pos.type_bb[PROM_LANCE].test(from) ? PROM_LANCE
+                            : pos.type_bb[PROM_KNIGHT].test(from) ? PROM_KNIGHT
+                            : pos.type_bb[PROM_SILVER].test(from) ? PROM_SILVER : GOLD;
         while (attacks) {
             int to = attacks.pop_lsb();
-
-            // from のマスにある駒の「本当の種類」を調べて type にセット
-            int real_type = GOLD;
-            for (int t = 1; t <= 15; ++t) {
-                if (pos.type_bb[t].test(from)) { real_type = t; break; }
-            }
             *move_list++ = { from, to, real_type, false, false }; // 金や成駒はそれ以上成れない
         }
     }
@@ -594,10 +594,9 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
         }
     }
     Bitboard lances = pos.type_bb[LANCE] & pos.color_bb[us];
-    Position::DirList lance_dirs = (us == BLACK) ? Position::DirList{ Position::kDirUp, 1 } : Position::DirList{ Position::kDirDown, 1 };
     while (lances) {
         int from = lances.pop_lsb();
-        Bitboard attacks = pos.get_slider_attacks(from, lance_dirs) & target_sq;
+        Bitboard attacks = lance_attacks(us, from, occ) & target_sq;
         while (attacks) {
             int to = attacks.pop_lsb();
             int to_y = to / 9; int from_y = from / 9;
@@ -611,10 +610,9 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
 
     // 【角と馬の移動】
     Bitboard bishops = (pos.type_bb[BISHOP] | pos.type_bb[PROM_BISHOP]) & pos.color_bb[us];
-    Position::DirList bishop_dirs{ Position::kDirsDiag, 4 }; // 斜め4方向
     while (bishops) {
         int from = bishops.pop_lsb();
-        Bitboard attacks = pos.get_slider_attacks(from, bishop_dirs);
+        Bitboard attacks = bishop_attacks(from, occ); // 斜め4方向
 
         bool is_promoted = pos.type_bb[PROM_BISHOP].test(from);
         if (is_promoted) attacks = attacks | KING_ATTACKS[from]; // 馬なら玉の動きを追加！
@@ -635,10 +633,9 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
 
     // 【飛車と龍の移動】
     Bitboard rooks = (pos.type_bb[ROOK] | pos.type_bb[PROM_ROOK]) & pos.color_bb[us];
-    Position::DirList rook_dirs{ Position::kDirsOrtho, 4 }; // 上下左右
     while (rooks) {
         int from = rooks.pop_lsb();
-        Bitboard attacks = pos.get_slider_attacks(from, rook_dirs);
+        Bitboard attacks = rook_attacks(from, occ); // 上下左右
 
         bool is_promoted = pos.type_bb[PROM_ROOK].test(from);
         if (is_promoted) attacks = attacks | KING_ATTACKS[from]; // 龍なら玉の動きを追加！
