@@ -12,6 +12,9 @@
 #include <cstring>
 #include <mutex>
 #include <iostream>
+#if NUENAGON_SIMD_AVX2
+#include <immintrin.h>
+#endif
 #include <utility>
 
 #include "eval/raypair/raypair.h"
@@ -50,6 +53,48 @@ bool same_move(const Move& a, const Move& b) {
 }
 
 bool is_capture(const Board& b, const Move& m) { return !m.is_drop && b.pieces[m.to] != 0; }
+
+// s[i..n) で点数が最大の位置を返す（同じ点数が複数あれば、いちばん前の位置）。
+// 前から1つずつ「より大きければ置き換える」と比べるのと、必ず同じ位置になる。AVX2 では 8 個ずつまとめて比べる
+inline int best_index(const int* s, int i, int n) {
+#if NUENAGON_SIMD_AVX2
+    if (n - i >= 16) {
+        // 1. 最大値を求める
+        __m256i mx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + i));
+        int j = i + 8;
+        for (; j + 8 <= n; j += 8) mx = _mm256_max_epi32(mx, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + j)));
+        __m128i m = _mm_max_epi32(_mm256_castsi256_si128(mx), _mm256_extracti128_si256(mx, 1));
+        m = _mm_max_epi32(m, _mm_shuffle_epi32(m, 0x4E));
+        m = _mm_max_epi32(m, _mm_shuffle_epi32(m, 0xB1));
+        int best = _mm_cvtsi128_si32(m);
+        for (; j < n; j++) best = std::max(best, s[j]);
+        // 2. その値が最初に現れる位置を、前から探す
+        const __m256i bv = _mm256_set1_epi32(best);
+        int k = i;
+        for (; k + 8 <= n; k += 8) {
+            const unsigned mask = (unsigned)_mm256_movemask_ps(_mm256_castsi256_ps(
+                _mm256_cmpeq_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + k)), bv)));
+            if (mask) {
+#ifdef _MSC_VER
+                unsigned long b;
+                _BitScanForward(&b, mask);
+                return k + (int)b;
+#else
+                return k + __builtin_ctz(mask);
+#endif
+            }
+        }
+        for (; k < n; k++) {
+            if (s[k] == best) return k;
+        }
+    }
+#endif
+    int bi = i;
+    for (int j = i + 1; j < n; j++) {
+        if (s[j] > s[bi]) bi = j;
+    }
+    return bi;
+}
 
 int hist_index(const Move& m) { return m.is_drop ? 81 + m.type : m.from; }
 
@@ -697,10 +742,7 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
 
     for (int i = 0; i < n; i++) score[i] = order_score(moves[i], Move{}, false, ply, nullptr);
     for (int i = 0; i < n; i++) {
-        int bi = i;
-        for (int j = i + 1; j < n; j++) {
-            if (score[j] > score[bi]) bi = j;
-        }
+        const int bi = best_index(score, i, n);
         std::swap(moves[i], moves[bi]);
         std::swap(score[i], score[bi]);
 
@@ -926,10 +968,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     int ncap = 0;   // 試した取る手（SearchCapHist のときに減点する）
     int cap_tried[kMaxQuiets];
     for (int i = 0; i < n; i++) {
-        int bi = i;
-        for (int j = i + 1; j < n; j++) {
-            if (score[j] > score[bi]) bi = j;
-        }
+        const int bi = best_index(score, i, n);
         std::swap(moves[i], moves[bi]);
         std::swap(score[i], score[bi]);
         const Move m = moves[i];
