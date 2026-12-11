@@ -356,8 +356,10 @@ public:
     }
 
     bool is_attacked(int sq, int by_color) const {
-        Bitboard attackers = color_bb[by_color];
-
+        return is_attacked_occ(sq, by_color, occupied(), color_bb[by_color]);
+    }
+    // 盤の駒の配置を occ、by_color の駒を attackers（取られる駒を除いたものなど）とみなして、sq に利きがあるか
+    bool is_attacked_occ(int sq, int by_color, const Bitboard& occ, const Bitboard& attackers) const {
         // 1. 歩・桂・銀・金の利きチェック（相手の色の利きテーブルを逆向きに使う）
         if (PAWN_ATTACKS[1 - by_color][sq] & type_bb[PAWN] & attackers) return true;
         if (KNIGHT_ATTACKS[1 - by_color][sq] & type_bb[KNIGHT] & attackers) return true;
@@ -366,28 +368,27 @@ public:
         Bitboard golds = type_bb[GOLD] | type_bb[PROM_PAWN] | type_bb[PROM_LANCE] | type_bb[PROM_KNIGHT] | type_bb[PROM_SILVER];
         if (GOLD_ATTACKS[1 - by_color][sq] & golds & attackers) return true;
 
-        // 2. 玉の利きチェック
-        if (KING_ATTACKS[sq] & type_bb[KING] & attackers) return true;
+        // 2. 玉・馬・龍の1マスの利き
+        if (KING_ATTACKS[sq] & (type_bb[KING] | type_bb[PROM_BISHOP] | type_bb[PROM_ROOK]) & attackers) return true;
 
-        // 3. 馬と龍の1マス斜め・上下左右の利きチェック
-        Bitboard prom_sliders = type_bb[PROM_BISHOP] | type_bb[PROM_ROOK];
-        if (KING_ATTACKS[sq] & prom_sliders & attackers) return true;
-
-        // 4. 香車の利き（相手が先手なら上から降ってくるので、下(0, 1)に向かって光線を飛ばす）
-        // 飛び駒の種類ごとに、相手にその駒が無ければ利きは計算しない（結果は同じ）
-        const Bitboard occ = occupied();
+        // 3. 飛び駒（香・角・馬・飛・龍）。相手にその駒が無ければ利きは計算しない（結果は同じ）
         const Bitboard lances = type_bb[LANCE] & attackers;
         if (lances.is_not_empty() && (lance_attacks(1 - by_color, sq, occ) & lances)) return true;
-
-        // 5. 角・馬の斜めスライド利き
         const Bitboard bishops = (type_bb[BISHOP] | type_bb[PROM_BISHOP]) & attackers;
         if (bishops.is_not_empty() && (bishop_attacks(sq, occ) & bishops)) return true;
-
-        // 6. 飛・龍の上下左右スライド利き
         const Bitboard rooks = (type_bb[ROOK] | type_bb[PROM_ROOK]) & attackers;
         if (rooks.is_not_empty() && (rook_attacks(sq, occ) & rooks)) return true;
 
         return false;
+    }
+    // us の玉が from から to へ動いた後に、玉が取られないか（局面を写さずに判定する。do_move して is_attacked と同じ結果）
+    bool king_move_safe(int from, int to, int us) const {
+        Bitboard occ = occupied();
+        occ.clear(from);
+        occ.set(to);
+        Bitboard attackers = color_bb[1 - us];
+        attackers.clear(to);  // 取った駒は利かない
+        return !is_attacked_occ(to, 1 - us, occ, attackers);
     }
     // sq に利いている attacker_color の駒のマス（表を引く。駒ごとの利きの向きは、守る側 us の向きの表を逆に使う）
     inline Bitboard get_attackers_to(int sq, int attacker_color) const {
@@ -676,8 +677,7 @@ inline bool has_legal_moves(const Position& pos) {
 
         for (Move* m = temp_moves; m != temp_end; ++m) {
             if (m->type == KING) {
-                Position next_pos = pos; next_pos.do_move(*m);
-                if (!next_pos.is_attacked(next_pos.king_sq[us], opp)) return true;
+                if (pos.king_move_safe(m->from, m->to, us)) return true;
             }
             else if (target_sq.test(m->to)) {
                 if (!pinned.test(m->from) || LINE_BB[pos.king_sq[us]][m->from].test(m->to)) return true;
@@ -689,8 +689,7 @@ inline bool has_legal_moves(const Position& pos) {
     // 王手されていない場合
     for (Move* m = temp_moves; m != temp_end; ++m) {
         if (m->type == KING) {
-            Position next_pos = pos; next_pos.do_move(*m);
-            if (!next_pos.is_attacked(next_pos.king_sq[us], opp)) return true;
+            if (pos.king_move_safe(m->from, m->to, us)) return true;
         }
         else {
             if (m->is_drop) return true;
@@ -718,8 +717,7 @@ inline Move* generate_moves(const Position& pos, Move* move_list) {
 
         for (Move* m = temp_moves; m != temp_end; ++m) {
             if (m->type == KING) {
-                Position next_pos = pos; next_pos.do_move(*m);
-                if (!next_pos.is_attacked(next_pos.king_sq[us], opp)) *move_list++ = *m;
+                if (pos.king_move_safe(m->from, m->to, us)) *move_list++ = *m;
             }
             else if (target_sq.test(m->to)) { // ターゲットマスのみを通す！
                 if (!pinned.test(m->from) || LINE_BB[pos.king_sq[us]][m->from].test(m->to)) {
@@ -739,8 +737,7 @@ inline Move* generate_moves(const Position& pos, Move* move_list) {
     // 2. 王手されていない場合（通常のフィルター）
     for (Move* m = temp_moves; m != temp_end; ++m) {
         if (m->type == KING) {
-            Position next_pos = pos; next_pos.do_move(*m);
-            if (next_pos.is_attacked(next_pos.king_sq[us], opp)) continue;
+            if (!pos.king_move_safe(m->from, m->to, us)) continue;
         }
         else {
             if (!m->is_drop && pinned.test(m->from)) {
