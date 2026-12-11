@@ -373,6 +373,45 @@ void update_accumulator(const Network& net, int p, const ViewBoard& post, const 
 int32_t forward_raw(const Network& net, const Accumulator& acc, int stm) {
     // 手番側を先に連結し、clamp(0, 127) で uint8 にする
     alignas(32) uint8_t x[2 * kW];
+    const int L1 = net.L1, L2 = net.L2;
+    int32_t h1[32], h2[32];
+#if NUENAGON_SIMD_AVX2
+    // packs（int16 → int8 の飽和）で [-128, 127] にしてから 0 との max で [0, 127]。packs は 128 ビットごとに並ぶので permute で戻す
+    {
+        const __m256i zero = _mm256_setzero_si256();
+        const int16_t* half[2] = { acc.v[stm], acc.v[1 - stm] };
+        for (int h = 0; h < 2; h++) {
+            for (int j = 0; j < kW; j += 32) {
+                const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(half[h] + j));
+                const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(half[h] + j + 16));
+                const __m256i p = _mm256_permute4x64_epi64(_mm256_max_epi8(_mm256_packs_epi16(a, b), zero), 0xD8);
+                _mm256_store_si256(reinterpret_cast<__m256i*>(x + h * kW + j), p);
+            }
+        }
+    }
+    // 隠れ層1：8 行ずつまとめて積和し、横方向の和も 8 行まとめて取る（整数の和なので値はスカラー版と同じ）。L1 は 16 か 32
+    {
+        const __m256i ones = _mm256_set1_epi16(1);
+        for (int r = 0; r < L1; r += 8) {
+            __m256i acc8[8];
+            for (int t = 0; t < 8; t++) acc8[t] = _mm256_setzero_si256();
+            for (int k = 0; k < 2 * kW; k += 32) {
+                const __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(x + k));
+                for (int t = 0; t < 8; t++) {
+                    const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&net.l1_weight[(size_t)(r + t) * 2 * kW + k]));
+                    acc8[t] = _mm256_add_epi32(acc8[t], _mm256_madd_epi16(_mm256_maddubs_epi16(a, b), ones));
+                }
+            }
+            const __m256i lo = _mm256_hadd_epi32(_mm256_hadd_epi32(acc8[0], acc8[1]), _mm256_hadd_epi32(acc8[2], acc8[3]));
+            const __m256i hi = _mm256_hadd_epi32(_mm256_hadd_epi32(acc8[4], acc8[5]), _mm256_hadd_epi32(acc8[6], acc8[7]));
+            __m256i v = _mm256_add_epi32(_mm256_permute2x128_si256(lo, hi, 0x20), _mm256_permute2x128_si256(lo, hi, 0x31));
+            v = _mm256_add_epi32(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&net.l1_bias[r])));
+            v = _mm256_srai_epi32(v, 6);
+            v = _mm256_max_epi32(_mm256_min_epi32(v, _mm256_set1_epi32(127)), _mm256_setzero_si256());
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(h1 + r), v);
+        }
+    }
+#else
     for (int j = 0; j < kW; j++) {
         int a = acc.v[stm][j], b = acc.v[1 - stm][j];
         x[j] = (uint8_t)(a < 0 ? 0 : (a > 127 ? 127 : a));
@@ -380,13 +419,33 @@ int32_t forward_raw(const Network& net, const Accumulator& acc, int stm) {
     }
 
     // 隠れ層1：int32 の積和 ＋ bias を算術右シフト6 → clamp(0, 127)
-    const int L1 = net.L1, L2 = net.L2;
-    int32_t h1[32], h2[32];
     for (int j = 0; j < L1; j++) {
         int32_t s = net.l1_bias[j] + dot_u8_s8(x, &net.l1_weight[(size_t)j * 2 * kW], 2 * kW);
         s >>= 6;
         h1[j] = s < 0 ? 0 : (s > 127 ? 127 : s);
     }
+#endif
+#if NUENAGON_SIMD_AVX2
+    // 隠れ層2：これも 8 行ずつ。重み（int8）を int32 に広げて掛け、横方向の和を 8 行まとめて取る（値はスカラー版と同じ）
+    for (int j = 0; j < L2; j += 8) {
+        __m256i acc8[8];
+        for (int t = 0; t < 8; t++) acc8[t] = _mm256_setzero_si256();
+        for (int k = 0; k < L1; k += 8) {
+            const __m256i hv = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h1 + k));
+            for (int t = 0; t < 8; t++) {
+                const __m128i w8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&net.l2_weight[(size_t)(j + t) * L1 + k]));
+                acc8[t] = _mm256_add_epi32(acc8[t], _mm256_mullo_epi32(_mm256_cvtepi8_epi32(w8), hv));
+            }
+        }
+        const __m256i lo = _mm256_hadd_epi32(_mm256_hadd_epi32(acc8[0], acc8[1]), _mm256_hadd_epi32(acc8[2], acc8[3]));
+        const __m256i hi = _mm256_hadd_epi32(_mm256_hadd_epi32(acc8[4], acc8[5]), _mm256_hadd_epi32(acc8[6], acc8[7]));
+        __m256i v = _mm256_add_epi32(_mm256_permute2x128_si256(lo, hi, 0x20), _mm256_permute2x128_si256(lo, hi, 0x31));
+        v = _mm256_add_epi32(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&net.l2_bias[j])));
+        v = _mm256_srai_epi32(v, 6);
+        v = _mm256_max_epi32(_mm256_min_epi32(v, _mm256_set1_epi32(127)), _mm256_setzero_si256());
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(h2 + j), v);
+    }
+#else
     for (int j = 0; j < L2; j++) {
         int32_t s = net.l2_bias[j];
         const int8_t* row = &net.l2_weight[(size_t)j * L1];
@@ -394,6 +453,7 @@ int32_t forward_raw(const Network& net, const Accumulator& acc, int stm) {
         s >>= 6;
         h2[j] = s < 0 ? 0 : (s > 127 ? 127 : s);
     }
+#endif
 
     int32_t raw = net.out_bias;
     for (int k = 0; k < L2; k++) raw += (int32_t)net.out_weight[k] * h2[k];
