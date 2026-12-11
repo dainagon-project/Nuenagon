@@ -109,6 +109,8 @@ void Game::push(const Move& m) {
     const nnue::MoveInfo mi = hk_ ? nnue::make_move_info(board, m) : nnue::MoveInfo{};
     plies_.push_back(Ply{ m, StateInfo{}, false });
     board.push_move(m, plies_.back().state);
+    // 置換表の先読み：子の局面で最初に引く置換表の場所を、差分更新などの間にキャッシュへ読ませておく
+    if (prefetch_fn_) prefetch_fn_(prefetch_ctx_, board.zobrist_key);
     history_.push_back(make_entry(board, false));
     if (hk_) {
         const size_t L = hk_->acc_len();

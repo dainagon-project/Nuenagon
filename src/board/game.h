@@ -62,6 +62,11 @@ public:
     // 今の局面で手番側が王手されているか（進めるときに求めた値を使う。board.in_check と同じ）
     bool in_check_now() const { return history_.back().in_check; }
 
+    // 指した直後（差分更新の前）に、新しい局面のハッシュ値で呼ぶ関数（置換表の先読み用）。nullptr なら呼ばない。
+    // 探索のスレッドが自分の Game に設定する。局面・評価には影響しない
+    using PrefetchFn = void (*)(const void* ctx, uint64_t key);
+    void set_prefetch(PrefetchFn fn, const void* ctx) { prefetch_fn_ = fn; prefetch_ctx_ = ctx; }
+
     // 今の局面の千日手の状態（判定の決まりは cshogi の Board.is_draw() と同じ）
     Repetition repetition() const;
 
@@ -84,6 +89,8 @@ private:
     nnue::Finny finny_;                       // NNUE の玉の位置ごとの蓄積値（玉を動かした視点の作り直しに使う）
     // 両視点の盤面（差分更新の元）。指す・戻すたびに、変わったマスと持ち駒だけを写す（§E3.2）
     raypair::ViewBoard view_[2];
+    PrefetchFn prefetch_fn_ = nullptr;
+    const void* prefetch_ctx_ = nullptr;
 };
 
 // 指し手生成の数え上げ（perft）。board は差分更新で進めて戻す。

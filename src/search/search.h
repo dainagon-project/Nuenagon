@@ -14,6 +14,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(_MSC_VER)
+#include <xmmintrin.h>  // _mm_prefetch
+#endif
 #include "board/game.h"
 #include "eval/nnue/nnue.h"
 #include "eval/raypair/network.h"
@@ -224,6 +227,16 @@ public:
     void new_generation() { gen_ = (uint8_t)(gen_ + 1); }
     void set_keep_deep(bool b) { keep_deep_ = b; }  // SearchTTKeepDeep：今の世代で深いものは、浅い保存で消さない
     bool probe(uint64_t key, TTEntry& e) const;
+    // key の場所をキャッシュへ先に読ませる（結果は変えない）。Game::set_prefetch に渡す形
+    void prefetch(uint64_t key) const {
+        if (!size_) return;
+#if defined(_MSC_VER)
+        _mm_prefetch(reinterpret_cast<const char*>(&slots_[key % size_]), _MM_HINT_T0);
+#else
+        __builtin_prefetch(&slots_[key % size_]);
+#endif
+    }
+    static void prefetch_cb(const void* tt, uint64_t key) { static_cast<const TranspositionTable*>(tt)->prefetch(key); }
     void store(uint64_t key, int depth, int score, int bound, const Move& m, bool has_move, bool pv = false);
     int hashfull() const;  // 千分率（先頭1000項目のうち今の世代のもの）
 private:

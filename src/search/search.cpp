@@ -275,6 +275,7 @@ public:
         std::fill(cur_key_, cur_key_ + kMaxPly + 2, -1);
         std::fill(eval_stack_, eval_stack_ + kMaxPly + 2, kNoEval);
         pv_.assign(kMaxPly * kMaxPly, Move{});
+        if (sh_.tt) game_.set_prefetch(&TranspositionTable::prefetch_cb, sh_.tt);
     }
 
     // 反復深化（§E5.1）。rm は根の手（並べ替えられる）。報告する深さごとに on_depth を呼ぶ
