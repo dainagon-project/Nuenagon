@@ -51,6 +51,8 @@ public:
     // 疑似合法手（自玉が利きにさらされる手や、打ち歩詰めを含む）を out に書き、その終わりを返す（§E11）。
     // 探索では指した後に、自玉の安全を確かめる（合法性の確認を後回しにする）。
     Move* gen_pseudo(Move* out) const { return generate_moves_simple(board.bit_pos, out); }
+    // 取る疑似合法手だけ（gen_pseudo の結果のうち取る手を、同じ順に並べたもの）
+    Move* gen_captures(Move* out) const { return generate_captures(board.bit_pos, out); }
 
     // 現在の第1層の蓄積値（重みを設定しているときだけ使える）
     const raypair::Accumulator& accumulator() const { return acc_.back(); }

@@ -466,10 +466,12 @@ public:
 
 
 
-inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
+// CapturesOnly なら、相手の駒を取る手だけを作る（打つ手は作らない）。並びは、全部を作ったときの取る手の並びと同じ
+template <bool CapturesOnly>
+inline Move* generate_moves_impl(const Position& pos, Move* move_list) {
     int us = pos.turn;
     int opp = 1 - us;
-    Bitboard target_sq = pos.targets(us);
+    Bitboard target_sq = CapturesOnly ? pos.color_bb[opp] : pos.targets(us);
     const Bitboard occ = pos.occupied();
     Bitboard empty_sq = ~occ;
 
@@ -508,7 +510,7 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
     }
 
     // 【歩の打牌 (Drop)】
-    if (pos.hand[us][PAWN] > 0) {
+    if (!CapturesOnly && pos.hand[us][PAWN] > 0) {
         Bitboard valid_drops = empty_sq;
         // 行き所のない1段目を消す
         valid_drops = valid_drops & ~RANK_MASKS[us][(us == BLACK) ? 0 : 8];
@@ -529,7 +531,7 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
 
     // 【香・桂・銀・金・角・飛の打牌 (Drop)】
     for (int type = LANCE; type <= ROOK; ++type) {
-        if (pos.hand[us][type] > 0) {
+        if (!CapturesOnly && pos.hand[us][type] > 0) {
             Bitboard valid_drops = empty_sq;
 
             // 香車は行き所のない1段目(後手は9段目)には打てない
@@ -657,6 +659,15 @@ inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
 
 
     return move_list;
+}
+
+// 疑似合法手（打つ手も含めて全部）
+inline Move* generate_moves_simple(const Position& pos, Move* move_list) {
+    return generate_moves_impl<false>(pos, move_list);
+}
+// 相手の駒を取る疑似合法手だけ（generate_moves_simple の結果から取る手だけを、同じ順に残したものと同じ）
+inline Move* generate_captures(const Position& pos, Move* move_list) {
+    return generate_moves_impl<true>(pos, move_list);
 }
 
 
