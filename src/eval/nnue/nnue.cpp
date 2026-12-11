@@ -433,12 +433,69 @@ void update_accumulator(const Network& net, const Board& after, const MoveInfo& 
     }
 }
 
+#if NUENAGON_SIMD_AVX2
+namespace {
+// 8 本の int32 ベクトルを、それぞれの 8 要素の和に畳んで [r0..r7] の 1 本にする
+inline __m256i hsum8x8(const __m256i* s) {
+    const __m256i a = _mm256_hadd_epi32(_mm256_hadd_epi32(s[0], s[1]), _mm256_hadd_epi32(s[2], s[3]));
+    const __m256i b = _mm256_hadd_epi32(_mm256_hadd_epi32(s[4], s[5]), _mm256_hadd_epi32(s[6], s[7]));
+    return _mm256_add_epi32(_mm256_permute2x128_si256(a, b, 0x20), _mm256_permute2x128_si256(a, b, 0x31));
+}
+
+// 全結合層（出力 rows 個。rows は 8 の倍数、n は 32 の倍数）：(bias + x・w) >> 6 を clamp(0, 127) して out に書く。
+// 8 行をまとめて積和し、横方向の和も 8 行まとめて取る。整数の和なので、順番を変えても値はスカラー版と同じ
+void affine_clamp(const uint8_t* x, const int8_t* w, const int32_t* bias, int rows, int n, uint8_t* out) {
+    const __m256i ones = _mm256_set1_epi16(1);
+    for (int r = 0; r < rows; r += 8) {
+        __m256i s[8];
+        for (int t = 0; t < 8; t++) s[t] = _mm256_setzero_si256();
+        for (int k = 0; k < n; k += 32) {
+            const __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(x + k));
+            for (int t = 0; t < 8; t++) {
+                const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + (size_t)(r + t) * n + k));
+                s[t] = _mm256_add_epi32(s[t], _mm256_madd_epi16(_mm256_maddubs_epi16(a, b), ones));
+            }
+        }
+        __m256i v = _mm256_add_epi32(hsum8x8(s), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias + r)));
+        v = _mm256_srai_epi32(v, 6);
+        v = _mm256_max_epi32(_mm256_min_epi32(v, _mm256_set1_epi32(127)), _mm256_setzero_si256());
+        alignas(32) int32_t t8[8];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(t8), v);
+        for (int t = 0; t < 8; t++) out[r + t] = (uint8_t)t8[t];
+    }
+}
+}  // namespace
+#endif
+
 int32_t forward_raw(const Network& net, const int16_t* acc, int stm) {
     const int W = net.W;
     // 入力：手番側を先に、相手側を後に。clamp(0, 127) で uint8（2W 個。2W は 64 の倍数）
     alignas(32) uint8_t x[2 * kMaxW];
     const int16_t* own = acc + (size_t)stm * W;
     const int16_t* opp = acc + (size_t)(1 - stm) * W;
+#if NUENAGON_SIMD_AVX2
+    // packs（int16 → int8 の飽和）で [-128, 127] にしてから 0 との max で [0, 127]。packs は 128 ビットごとに
+    // 並ぶので、permute で順番を戻す。L1・L2 は 8 の倍数（構造の決め方で保証）
+    const __m256i zero = _mm256_setzero_si256();
+    for (int half = 0; half < 2; half++) {
+        const int16_t* src = half ? opp : own;
+        uint8_t* dst = x + (size_t)half * W;
+        for (int j = 0; j < W; j += 32) {
+            const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j));
+            const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j + 16));
+            const __m256i p = _mm256_permute4x64_epi64(_mm256_max_epi8(_mm256_packs_epi16(a, b), zero), 0xD8);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(dst + j), p);
+        }
+    }
+    for (int j = 2 * W; j < net.in_pad; j++) x[j] = 0;
+    alignas(32) uint8_t h1[kMaxL];
+    affine_clamp(x, net.w1.data(), net.b1.data(), net.L1, net.in_pad, h1);
+    for (int j = net.L1; j < net.l1_pad; j++) h1[j] = 0;  // 第2層の入力の切り上げ分
+    alignas(32) uint8_t h2[kMaxL];
+    affine_clamp(h1, net.w2.data(), net.b2.data(), net.L2, net.l1_pad, h2);
+    for (int j = net.L2; j < net.l2_pad; j++) h2[j] = 0;  // 出力層の入力の切り上げ分
+    return net.bo + dot_u8_s8(h2, net.wo.data(), net.l2_pad);
+#else
     for (int j = 0; j < W; j++) {
         x[j] = clamp127(own[j]);
         x[W + j] = clamp127(opp[j]);
@@ -458,6 +515,7 @@ int32_t forward_raw(const Network& net, const int16_t* acc, int stm) {
     }
     for (int j = net.L2; j < net.l2_pad; j++) h2[j] = 0;  // 出力層の入力の切り上げ分
     return net.bo + dot_u8_s8(h2, net.wo.data(), net.l2_pad);
+#endif
 }
 
 }  // namespace nnue
