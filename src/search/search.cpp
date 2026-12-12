@@ -656,8 +656,11 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
         if (stand > alpha) alpha = stand;
         best = stand;
         const int opk = game_.board.king_sq[1 - game_.board.turn];
-        const int all = sh_.opt.search_lazy_legal ? (int)(game_.gen_pseudo(moves) - moves)
-                                              : (int)(game_.gen_legal(moves) - moves);
+        // 王手になる静かな手も読むのは、最初の段だけ。それ以外の段は取る手しか読まないので、取る手だけを作る（読む手と順は同じ）
+        const bool want_quiet_checks = sh_.opt.search_qcheck && qd == 0 && opk >= 0;
+        const int all = !sh_.opt.search_lazy_legal ? (int)(game_.gen_legal(moves) - moves)
+                      : want_quiet_checks          ? (int)(game_.gen_pseudo(moves) - moves)
+                                                   : (int)(game_.gen_captures(moves) - moves);
         int nchk = 0;  // 静止探索の最初の段で加えた王手の数
         for (int i = 0; i < all; i++) {
             const Move m = moves[i];
