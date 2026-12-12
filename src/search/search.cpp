@@ -1063,6 +1063,12 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                     red = std::clamp(r, 0, std::max(0, nd - 1));
                 }
             }
+            else if (depth >= 3 && !in_check && !danger && o.search_lmr_check && quiet && gives_check) {
+                // SearchLMRCheck：後ろの静かな王手を、表より 1 段少なく減らす
+                red = lmr_at(depth, legal) - 1;
+                if (pv_node) red--;
+                red = std::clamp(red, 0, std::max(0, nd - 1));
+            }
             else if (depth >= 3 && quiet && !in_check && !gives_check && !danger) {
                 if (o.search_lmr_table) {
                     red = lmr_at(depth, legal);
