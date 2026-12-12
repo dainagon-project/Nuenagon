@@ -994,14 +994,15 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         auto keep = [&]() {
             if (!maybe_check) return false;
             if (real_check < 0) {
-                // 盤の駒だけを置き換えて、相手の玉に利きがあるかを見る（開き王手も含む）。合法かは後で確かめる
+                // 盤の駒（pieces）だけを置き換えて、相手の玉に利きがあるかを見る（開き王手も含む）。合法かは後で確かめる。
+                // is_attacked はビットボードを見るので、ここでは pieces を走査する is_attacked_scan を使う
                 Board& b = game_.board;
                 const int me = b.turn;
                 const int saved_to = b.pieces[m.to];
                 const int saved_from = m.is_drop ? 0 : b.pieces[m.from];
                 if (!m.is_drop) b.pieces[m.from] = 0;
                 b.pieces[m.to] = m.is_drop ? m.type + (me == WHITE ? 16 : 0) : saved_from + (m.is_promote ? 8 : 0);
-                real_check = b.is_attacked(b.king_sq[1 - me], me);
+                real_check = b.is_attacked_scan(b.king_sq[1 - me], me);
                 b.pieces[m.to] = saved_to;
                 if (!m.is_drop) b.pieces[m.from] = saved_from;
             }
