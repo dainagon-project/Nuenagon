@@ -60,7 +60,7 @@ void Game::replay_from_start(const std::vector<Ply>& plies) {
     board = start_;
     this->plies_.clear();
     history_.clear();
-    history_.push_back(make_entry(board, false));
+    push_history(make_entry(board, false));
     init_accumulators();
     for (const Ply& p : plies) {
         if (p.is_null) push_null();
@@ -95,7 +95,7 @@ void Game::set_sfen(const std::string& sfen) {
     start_ = board;
     plies_.clear();
     history_.clear();
-    history_.push_back(make_entry(board, false));
+    push_history(make_entry(board, false));
     init_accumulators();
 }
 
@@ -111,7 +111,7 @@ void Game::push(const Move& m) {
     board.push_move(m, plies_.back().state);
     // 置換表の先読み：子の局面で最初に引く置換表の場所を、差分更新などの間にキャッシュへ読ませておく
     if (prefetch_fn_) prefetch_fn_(prefetch_ctx_, board.zobrist_key);
-    history_.push_back(make_entry(board, false));
+    push_history(make_entry(board, false));
     if (hk_) {
         const size_t L = hk_->acc_len();
         const size_t prev = hstack_.size() - L;
@@ -141,7 +141,7 @@ void Game::push_null() {
     board.move_count++;
     board.zobrist_key ^= ZOBRIST_TURN;
     board.update_bitboard();
-    history_.push_back(make_entry(board, true));
+    push_history(make_entry(board, true));
     if (net_) {
         raypair::Accumulator next = acc_.back();
         acc_.push_back(next);
@@ -225,17 +225,37 @@ bool Game::accumulator_matches_full() const {
 //  2. 盤面と手番が同じで、手番側の持ち駒が過去の局面以上なら Superior、以下なら Inferior。
 // 過去の局面は、手番が同じ（偶数手前）ものだけを、新しいものから順に調べる。
 // null move の局面より前は調べない（null は手に数えず、そこで履歴を区切る。§E5.6）。
+void Game::push_history(HistoryEntry e) {
+    const int idx = (int)history_.size();
+    e.last_null = (idx > 0 && e.is_null) ? idx : (idx > 0 ? history_.back().last_null : 0);
+    history_.push_back(e);
+}
+
 Repetition Game::repetition() const {
     const int n = (int)history_.size() - 1;
     const HistoryEntry& cur = history_[n];
 
-    int lo = 0;
-    for (int i = n; i > 0; i--) {
-        if (history_[i].is_null) { lo = i; break; }
-    }
+    const int lo = cur.last_null;  // いちばん新しい null move の後の局面（それより前とは比べない）
 
+    // 前から近い順に1回だけ見る。同じ局面（持ち駒も同じ）が見つかれば、すぐにそれで決まる。
+    // 盤だけ同じで持ち駒が多い・少ない局面は、いちばん近いものを覚えておき、同じ局面が最後まで無いときに返す
+    // （同じ局面は持ち駒も同じなので、多い・少ないにはならない。2回に分けて見ていたときと結果は同じ）
+    Repetition hand_rep = Repetition::None;
     for (int j = n - 2; j >= lo; j -= 2) {
-        if (history_[j].key != cur.key) continue;
+        const HistoryEntry& past = history_[j];
+        if (past.key != cur.key) {
+            if (hand_rep == Repetition::None && past.board_key == cur.board_key) {
+                bool ge = true, le = true, gt = false, lt = false;
+                for (int t = 1; t <= 7; ++t) {
+                    int now = cur.hand[cur.turn][t], was = past.hand[cur.turn][t];
+                    if (now < was) { ge = false; lt = true; }
+                    if (now > was) { le = false; gt = true; }
+                }
+                if (ge && gt) hand_rep = Repetition::Superior;
+                else if (le && lt) hand_rep = Repetition::Inferior;
+            }
+            continue;
+        }
 
         // j の局面から今までの間に、相手が指した手（j+2, ..., n の局面で手番側が王手されている）
         bool opp_all_check = true;
@@ -251,21 +271,7 @@ Repetition Game::repetition() const {
         if (own_all_check) return Repetition::Lose;
         return Repetition::Draw;
     }
-
-    for (int j = n - 2; j >= lo; j -= 2) {
-        const HistoryEntry& past = history_[j];
-        if (past.board_key != cur.board_key) continue;
-
-        bool ge = true, le = true, gt = false, lt = false;
-        for (int t = 1; t <= 7; ++t) {
-            int now = cur.hand[cur.turn][t], was = past.hand[cur.turn][t];
-            if (now < was) { ge = false; lt = true; }
-            if (now > was) { le = false; gt = true; }
-        }
-        if (ge && gt) return Repetition::Superior;
-        if (le && lt) return Repetition::Inferior;
-    }
-    return Repetition::None;
+    return hand_rep;
 }
 
 uint64_t perft(Board& board, int depth) {

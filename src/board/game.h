@@ -21,6 +21,7 @@ struct HistoryEntry {
     bool in_check;       // 手番側が王手されているか
     int hand[2][8];      // 持ち駒 [色][駒種]（駒種は 1..7）
     bool is_null;        // null move を指した後の局面
+    int last_null;       // この局面以前（この局面を含む、先頭は除く）で、いちばん新しい null move の後の局面の番号。無ければ 0
 };
 
 class Game {
@@ -83,6 +84,7 @@ private:
     void replay_from_start(const std::vector<Ply>& plies);  // 開始局面から指し手を進め直す
     std::vector<Ply> plies_;
     std::vector<HistoryEntry> history_;  // history_.size() == plies_.size() + 1
+    void push_history(HistoryEntry e);  // last_null を埋めて history_ に積む
     Board start_;                        // 履歴の先頭の局面（重みを設定し直すときに使う）
     const raypair::Network* net_ = nullptr;
     std::vector<raypair::Accumulator> acc_;  // RayPair のとき acc_.size() == plies_.size() + 1。戻す用のスタック
