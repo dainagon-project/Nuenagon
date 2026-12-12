@@ -91,6 +91,7 @@ struct Options {
     bool search_tt_keep = false;        // SearchTTKeepDeep：同じ世代で、深い項目を浅い保存（静止探索など）で上書きしない（N8.2）
     bool search_rfp2 = false;           // SearchRFP2：RFP を残り深さ 12 まで、余裕は小さく。詰みを守る条件つき（N8.3）
     bool search_fut2 = false;           // SearchFut2：静かな手の親の futility（残り深さ 12 まで、余裕は深さに比例）
+    bool search_lmr_check = false;      // SearchLMRCheck：LMR を後ろの静かな王手にも使う（表より 1 段少なく）
     bool search_exact_check_guard = false; // SearchExactCheckGuard：枝刈りから外す「王手になりうる手」を、盤の駒を置き換えて確かめた本当の王手だけに絞る
     bool search_hist_prune = false;     // SearchHistPrune：連続履歴が悪い静かな手を、浅い深さで飛ばす
     bool search_lmr2 = false;          // SearchLMR2：LMR を取る手にも、残り深さ 2 以上に広げる。カット・TT の手・履歴で調整
