@@ -58,7 +58,7 @@ public:
     // 現在の第1層の蓄積値（重みを設定しているときだけ使える）
     const raypair::Accumulator& accumulator() const { return acc_.back(); }
     // NNUE の現在の蓄積値（視点 p は p × W から W 個。hk_ があるときだけ使える）
-    const int16_t* nnue_acc() const { return hstack_.data() + hstack_.size() - (size_t)hk_->acc_len(); }
+    const int16_t* nnue_acc() const { return hstack_.data() + hsize_ - (size_t)hk_->acc_len(); }
     // 差分で保っている蓄積値が、全計算と一致するか（§E3.4）
     bool accumulator_matches_full() const;
 
@@ -90,6 +90,8 @@ private:
     std::vector<raypair::Accumulator> acc_;  // RayPair のとき acc_.size() == plies_.size() + 1。戻す用のスタック
     const nnue::Network* hk_ = nullptr;     // NNUE（nn.bin）の重み（hk_ があるときは net_ は null）
     std::vector<int16_t> hstack_;             // NNUE のとき、手ごとの蓄積値（acc_len() 個ずつ）。戻す用のスタック
+    size_t hsize_ = 0;                        // hstack_ のうち使っている長さ（hstack_.size() は確保した長さ。指すたびに 0 で埋め直さないため）
+    int16_t* hstack_push(size_t L);           // L 個ぶん積み、積んだ所の先頭を返す（中身は書き込む側が全部埋める）
     nnue::Finny finny_;                       // NNUE の玉の位置ごとの蓄積値（玉を動かした視点の作り直しに使う）
     // 両視点の盤面（差分更新の元）。指す・戻すたびに、変わったマスと持ち駒だけを写す（§E3.2）
     raypair::ViewBoard view_[2];

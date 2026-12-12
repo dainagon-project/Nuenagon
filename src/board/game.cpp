@@ -1,4 +1,5 @@
 #include "game.h"
+#include <algorithm>
 #include <cstring>
 
 namespace {
@@ -71,11 +72,11 @@ void Game::replay_from_start(const std::vector<Ply>& plies) {
 void Game::init_accumulators() {
     acc_.clear();
     hstack_.clear();
+    hsize_ = 0;
     if (net_) acc_.push_back(full_of(*net_, board));
     finny_.reset();
     if (hk_) {
-        hstack_.resize(hk_->acc_len());
-        nnue::full_accumulator(*hk_, board, hstack_.data());
+        nnue::full_accumulator(*hk_, board, hstack_push(hk_->acc_len()));
     }
     refresh_views();
 }
@@ -114,9 +115,8 @@ void Game::push(const Move& m) {
     push_history(make_entry(board, false));
     if (hk_) {
         const size_t L = hk_->acc_len();
-        const size_t prev = hstack_.size() - L;
-        hstack_.resize(hstack_.size() + L);
-        nnue::update_accumulator(*hk_, board, mi, hstack_.data() + prev, hstack_.data() + prev + L, &finny_);
+        int16_t* next = hstack_push(L);
+        nnue::update_accumulator(*hk_, board, mi, next - L, next, &finny_);
     }
     if (net_) {
         // 変わったマスは移動元（駒打ちなら無し）と移動先。両視点の盤面を写し、その差分で蓄積値を更新する
@@ -148,9 +148,8 @@ void Game::push_null() {
     }
     if (hk_) {
         const size_t L = hk_->acc_len();
-        const size_t prev = hstack_.size() - L;
-        hstack_.resize(hstack_.size() + L);
-        std::memcpy(hstack_.data() + prev + L, hstack_.data() + prev, sizeof(int16_t) * L);
+        int16_t* next = hstack_push(L);
+        std::memcpy(next, next - L, sizeof(int16_t) * L);
     }
 }
 
@@ -174,7 +173,14 @@ void Game::pop() {
     plies_.pop_back();
     history_.pop_back();
     if (net_) acc_.pop_back();
-    if (hk_) hstack_.resize(hstack_.size() - hk_->acc_len());
+    if (hk_) hsize_ -= hk_->acc_len();
+}
+
+int16_t* Game::hstack_push(size_t L) {
+    if (hstack_.size() < hsize_ + L) hstack_.resize(std::max(hstack_.size() * 2, hsize_ + L));  // 足りないときだけ広げる
+    int16_t* p = hstack_.data() + hsize_;
+    hsize_ += L;
+    return p;
 }
 
 bool Game::push_usi(const std::string& usi) {
