@@ -946,17 +946,36 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         const int opp_k = game_.board.king_sq[1 - game_.board.turn];
         const bool maybe_check = opp_k >= 0 && (near_line(m.to, opp_k % 9, opp_k / 9) ||
                                                 (!m.is_drop && near_line(m.from, opp_k % 9, opp_k / 9)));
-        if (prune_ok && legal > 0 && best > -kMateBound && !maybe_check && !danger) {
+        // SearchExactCheckGuard：王手になりうる手も枝刈りの対象にし、刈る前に、本当に王手になるかを確かめる。
+        // 王手なら刈らない。確かめるのは、刈る条件に当たった手だけ（確かめる手間を減らすため）
+        int real_check = -1;  // -1：まだ確かめていない、0：王手でない、1：王手
+        auto keep = [&]() {
+            if (!maybe_check) return false;
+            if (real_check < 0) {
+                // 盤の駒だけを置き換えて、相手の玉に利きがあるかを見る（開き王手も含む）。合法かは後で確かめる
+                Board& b = game_.board;
+                const int me = b.turn;
+                const int saved_to = b.pieces[m.to];
+                const int saved_from = m.is_drop ? 0 : b.pieces[m.from];
+                if (!m.is_drop) b.pieces[m.from] = 0;
+                b.pieces[m.to] = m.is_drop ? m.type + (me == WHITE ? 16 : 0) : saved_from + (m.is_promote ? 8 : 0);
+                real_check = b.is_attacked(b.king_sq[1 - me], me);
+                b.pieces[m.to] = saved_to;
+                if (!m.is_drop) b.pieces[m.from] = saved_from;
+            }
+            return real_check == 1;
+        };
+        if (prune_ok && legal > 0 && best > -kMateBound && (o.search_exact_check_guard || !maybe_check) && !danger) {
             if (quiet && o.search_fut2 && depth <= o.search_p_fut2_depth &&
-                static_eval + o.search_p_fut2_base + o.search_p_fut2_slope * depth + std::clamp(quiet_score(m, ply) / 4096, -o.search_p_fut2_clamp, o.search_p_fut2_clamp) <= alpha) continue;  // N8.3：親の futility
-            if (quiet && o.search_hist_prune && depth <= o.search_p_histprune_depth && cont_sum(ply, piece_key(m)) < -o.search_hist_prune_margin * depth) continue;
+                static_eval + o.search_p_fut2_base + o.search_p_fut2_slope * depth + std::clamp(quiet_score(m, ply) / 4096, -o.search_p_fut2_clamp, o.search_p_fut2_clamp) <= alpha && !keep()) continue;  // N8.3：親の futility
+            if (quiet && o.search_hist_prune && depth <= o.search_p_histprune_depth && cont_sum(ply, piece_key(m)) < -o.search_hist_prune_margin * depth && !keep()) continue;
             if (quiet && o.search_lmp && depth <= o.search_p_lmp_depth &&
-                legal >= o.search_lmp_scale * (o.search_p_lmp_base + depth * depth) / (improving ? 1 : o.search_p_lmp_div)) continue;  // LMP
-            if (o.search_drop_prune && depth <= 2 && m.is_drop && quiet_drop_far(m)) continue;
+                legal >= o.search_lmp_scale * (o.search_p_lmp_base + depth * depth) / (improving ? 1 : o.search_p_lmp_div) && !keep()) continue;  // LMP
+            if (o.search_drop_prune && depth <= 2 && m.is_drop && quiet_drop_far(m) && !keep()) continue;
             if (o.search_see_prune && depth <= o.search_p_see_depth) {
                 // 相手の利きが無いマスへの静かな手は、SEE が 0 なので調べない
                 const bool hit = capture || game_.board.is_attacked(m.to, 1 - game_.board.turn);
-                if (hit && see(m) < (capture ? -o.search_p_see_cap_margin * depth : -o.search_see_margin * depth)) continue;
+                if (hit && see(m) < (capture ? -o.search_p_see_cap_margin * depth : -o.search_see_margin * depth) && !keep()) continue;
             }
         }
 
