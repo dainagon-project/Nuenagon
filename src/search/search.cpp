@@ -543,7 +543,11 @@ int Worker::order_score(const Move& m, const Move& tt_move, bool has_tt, int ply
         if (see(m) >= 0) return (1 << 28) + victim * 8 - attacker / 8 + ch;
         return -(1 << 29) + victim * 8 - attacker / 8 + ch;
     }
-    if (m.is_promote) return (1 << 27) + 1;
+    if (m.is_promote) {
+        // SearchPromoSEE：成った駒をただで取られる成り（SEE が負）は、損な取る手と同じ帯（静かな手の後ろ）に置く
+        if (sh_.opt.search_promo_see && see(m) < 0) return -(1 << 29) + see(m) / 8;
+        return (1 << 27) + 1;
+    }
     if (hint) {
         for (const HintEntry& h : *hint) {
             if (same_move(h.move, m)) return (1 << 26) + (int)(h.prob * 100000);
