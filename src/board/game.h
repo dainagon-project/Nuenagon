@@ -21,6 +21,7 @@ struct HistoryEntry {
     bool in_check;       // 手番側が王手されているか
     int hand[2][8];      // 持ち駒 [色][駒種]（駒種は 1..7）
     bool is_null;        // null move を指した後の局面
+    int last_null;       // この局面以前（この局面を含む、先頭は除く）で、いちばん新しい null move の後の局面の番号。無ければ 0
 };
 
 class Game {
@@ -51,11 +52,13 @@ public:
     // 疑似合法手（自玉が利きにさらされる手や、打ち歩詰めを含む）を out に書き、その終わりを返す（§E11）。
     // 探索では指した後に、自玉の安全を確かめる（合法性の確認を後回しにする）。
     Move* gen_pseudo(Move* out) const { return generate_moves_simple(board.bit_pos, out); }
+    // 取る疑似合法手だけ（gen_pseudo の結果のうち取る手を、同じ順に並べたもの）
+    Move* gen_captures(Move* out) const { return generate_captures(board.bit_pos, out); }
 
     // 現在の第1層の蓄積値（重みを設定しているときだけ使える）
     const raypair::Accumulator& accumulator() const { return acc_.back(); }
     // NNUE の現在の蓄積値（視点 p は p × W から W 個。hk_ があるときだけ使える）
-    const int16_t* nnue_acc() const { return hstack_.data() + hstack_.size() - (size_t)hk_->acc_len(); }
+    const int16_t* nnue_acc() const { return hstack_.data() + hsize_ - (size_t)hk_->acc_len(); }
     // 差分で保っている蓄積値が、全計算と一致するか（§E3.4）
     bool accumulator_matches_full() const;
 
@@ -81,11 +84,14 @@ private:
     void replay_from_start(const std::vector<Ply>& plies);  // 開始局面から指し手を進め直す
     std::vector<Ply> plies_;
     std::vector<HistoryEntry> history_;  // history_.size() == plies_.size() + 1
+    void push_history(HistoryEntry e);  // last_null を埋めて history_ に積む
     Board start_;                        // 履歴の先頭の局面（重みを設定し直すときに使う）
     const raypair::Network* net_ = nullptr;
     std::vector<raypair::Accumulator> acc_;  // RayPair のとき acc_.size() == plies_.size() + 1。戻す用のスタック
     const nnue::Network* hk_ = nullptr;     // NNUE（nn.bin）の重み（hk_ があるときは net_ は null）
     std::vector<int16_t> hstack_;             // NNUE のとき、手ごとの蓄積値（acc_len() 個ずつ）。戻す用のスタック
+    size_t hsize_ = 0;                        // hstack_ のうち使っている長さ（hstack_.size() は確保した長さ。指すたびに 0 で埋め直さないため）
+    int16_t* hstack_push(size_t L);           // L 個ぶん積み、積んだ所の先頭を返す（中身は書き込む側が全部埋める）
     nnue::Finny finny_;                       // NNUE の玉の位置ごとの蓄積値（玉を動かした視点の作り直しに使う）
     // 両視点の盤面（差分更新の元）。指す・戻すたびに、変わったマスと持ち駒だけを写す（§E3.2）
     raypair::ViewBoard view_[2];

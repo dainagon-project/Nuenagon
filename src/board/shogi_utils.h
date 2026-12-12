@@ -237,7 +237,15 @@ struct Board {
 #define IS_VALID_XY(x, y) ((x) >= 0 && (x) < 9 && (y) >= 0 && (y) < 9)
 
     // ★ ステップ3：超高速・逆レイキャスト版 is_attacked
+    // sq に attacker_color の駒が利いているか。盤上のマスはビットボードの表引き（bit_pos は pieces と常に同じ局面）、
+    // 盤外（玉が無いときの -1 など）は従来の配列の走査で判定する（結果を今までと同じにするため）
     bool is_attacked(int sq, int attacker_color) const {
+        if (sq >= 0 && sq < 81) return bit_pos.is_attacked(sq, attacker_color);
+        return is_attacked_scan(sq, attacker_color);
+    }
+
+    // 配列を1マスずつ走査する判定（Dainagon から流用した元の実装）
+    bool is_attacked_scan(int sq, int attacker_color) const {
         int kx = sq % 9;
         int ky = sq / 9;
         // attacker_colorから見た「前」の方向 (BLACK=0なら上(-1)、WHITE=1なら下(+1))

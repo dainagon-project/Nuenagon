@@ -148,8 +148,10 @@ int collect(const View& v, const Board& b, int* out) {
     return n;
 }
 
-// 蓄積値 v（W 個）に、minus の行を引き、plus の行を足す。int16 の足し引きは mod 2^16 なので順序によらず同じ
-void apply_rows(int16_t* out, const Network& net, const int* minus, int nm, const int* plus, int np) {
+// 蓄積値 v（W 個）に、minus の行を引き、plus の行を足す。int16 の足し引きは mod 2^16 なので順序によらず同じ。
+// src を渡すと、src の値に足し引きした結果を out に書く（写してから足し引きするのと同じ結果を、1回の走査で作る）
+void apply_rows(int16_t* out, const Network& net, const int* minus, int nm, const int* plus, int np, const int16_t* src = nullptr) {
+    if (!src) src = out;
     const int W = net.W;
     const int16_t* mr[8];
     const int16_t* pr[8];
@@ -158,14 +160,14 @@ void apply_rows(int16_t* out, const Network& net, const int* minus, int nm, cons
 #if NUENAGON_SIMD_AVX2
     // 16 要素（ymm 1 本）ずつ、全部の行を足し引きして、そのまま書き戻す（W は 32 の倍数）
     for (int j = 0; j < W; j += 16) {
-        __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(out + j));
+        __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + j));
         for (int t = 0; t < nm; t++) a = _mm256_sub_epi16(a, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(mr[t] + j)));
         for (int t = 0; t < np; t++) a = _mm256_add_epi16(a, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pr[t] + j)));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + j), a);
     }
 #else
     for (int j = 0; j < W; j++) {
-        int32_t s = out[j];
+        int32_t s = src[j];
         for (int t = 0; t < nm; t++) s -= mr[t][j];
         for (int t = 0; t < np; t++) s += pr[t][j];
         out[j] = (int16_t)s;  // 2 の補数の丸め（mod 2^16）
@@ -404,7 +406,6 @@ void update_accumulator(const Network& net, const Board& after, const MoveInfo& 
             else full_one(net, after, p, out);
             continue;
         }
-        std::memcpy(out, prev + (size_t)p * W, sizeof(int16_t) * W);
         const View v = make_view(net, after, p);
         int minus[4], plus[4];
         int nm = 0, np = 0;
@@ -429,7 +430,7 @@ void update_accumulator(const Network& net, const Board& after, const MoveInfo& 
         int m2 = 0, p2 = 0;
         for (int t = 0; t < nm; t++) if (minus[t] >= 0) minus[m2++] = minus[t];
         for (int t = 0; t < np; t++) if (plus[t] >= 0) plus[p2++] = plus[t];
-        apply_rows(out, net, minus, m2, plus, p2);
+        apply_rows(out, net, minus, m2, plus, p2, prev + (size_t)p * W);  // 前の蓄積値を写しながら足し引きする
     }
 }
 
