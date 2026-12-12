@@ -1063,9 +1063,11 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                     red = std::clamp(r, 0, std::max(0, nd - 1));
                 }
             }
-            else if (depth >= 3 && !in_check && !danger && o.search_lmr_check && quiet && gives_check) {
-                // SearchLMRCheck：後ろの静かな王手を、表より 1 段少なく減らす
-                red = lmr_at(depth, legal) - 1;
+            else if (depth >= 3 && !in_check && !danger &&
+                     ((o.search_lmr_check && quiet && gives_check) || (o.search_lmr_capture && !quiet && !gives_check))) {
+                // SearchLMRCheck：後ろの静かな王手を、表より 1 段少なく減らす。
+                // SearchLMRCapture：後ろの取る手・成る手（王手でないもの）を、表の半分だけ減らす
+                red = quiet ? lmr_at(depth, legal) - 1 : lmr_at(depth, legal) / 2;
                 if (pv_node) red--;
                 red = std::clamp(red, 0, std::max(0, nd - 1));
             }
