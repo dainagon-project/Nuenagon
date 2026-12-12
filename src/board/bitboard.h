@@ -82,6 +82,28 @@ struct Bitboard {
     explicit operator bool() const { return p0 || p1; }
 };
 
+// 一番小さいマス番号・一番大きいマス番号（空でないこと）。ビットボードは変えない
+inline int bb_lsb(const Bitboard& b) {
+#ifdef _MSC_VER
+    unsigned long i;
+    if (b.p0) { _BitScanForward64(&i, b.p0); return (int)i; }
+    _BitScanForward(&i, b.p1);
+    return (int)i + 64;
+#else
+    return b.p0 ? __builtin_ctzll(b.p0) : __builtin_ctz(b.p1) + 64;
+#endif
+}
+inline int bb_msb(const Bitboard& b) {
+#ifdef _MSC_VER
+    unsigned long i;
+    if (b.p1) { _BitScanReverse(&i, b.p1); return (int)i + 64; }
+    _BitScanReverse64(&i, b.p0);
+    return (int)i;
+#else
+    return b.p1 ? 31 - __builtin_clz(b.p1) + 64 : 63 - __builtin_clzll(b.p0);
+#endif
+}
+
 // --- 2. 事前計算テーブル (C++17 inline変数) ---
 inline Bitboard PAWN_ATTACKS[2][81];
 inline Bitboard KNIGHT_ATTACKS[2][81];
@@ -93,8 +115,45 @@ inline Bitboard RANK_MASKS[2][9]; // [color][rank] (行き所のない駒判定�
 inline Bitboard LINE_BB[81][81];    // ★追加：2つのマスを通る無限の直線
 inline Bitboard BETWEEN_BB[81][81];
 
+// 飛び駒の利きの表（光線）。RAY_BB[d][sq] は sq から方向 d へ盤の端までのマス（sq を含まない）。
+// 方向 0〜3 はマス番号が増える向き（下・右・左下・右下）、4〜7 は減る向き（上・左・右上・左上）。
+// 増える向きは最初にぶつかる駒が一番小さいマス、減る向きは一番大きいマスになる
+enum RayDir { RAY_S = 0, RAY_E, RAY_SW, RAY_SE, RAY_N, RAY_W, RAY_NE, RAY_NW, RAY_NUM };
+inline constexpr int kRayDx[RAY_NUM] = { 0, 1, -1, 1, 0, -1, 1, -1 };
+inline constexpr int kRayDy[RAY_NUM] = { 1, 0, 1, 1, -1, 0, -1, -1 };
+inline Bitboard RAY_BB[RAY_NUM][81];
+
+// 方向 d への飛び駒の利き（最初にぶつかった駒のマスまで。その駒の色は問わない）
+template <int D>
+inline Bitboard ray_attacks(int sq, const Bitboard& occ) {
+    Bitboard a = RAY_BB[D][sq];
+    const Bitboard blk = a & occ;
+    if (blk) a = a ^ RAY_BB[D][D < RAY_N ? bb_lsb(blk) : bb_msb(blk)];
+    return a;
+}
+inline Bitboard rook_attacks(int sq, const Bitboard& occ) {
+    return ray_attacks<RAY_N>(sq, occ) | ray_attacks<RAY_S>(sq, occ) | ray_attacks<RAY_W>(sq, occ) | ray_attacks<RAY_E>(sq, occ);
+}
+inline Bitboard bishop_attacks(int sq, const Bitboard& occ) {
+    return ray_attacks<RAY_NW>(sq, occ) | ray_attacks<RAY_NE>(sq, occ) | ray_attacks<RAY_SW>(sq, occ) | ray_attacks<RAY_SE>(sq, occ);
+}
+// color の香の利き（先手は上へ、後手は下へ）
+inline Bitboard lance_attacks(int color, int sq, const Bitboard& occ) {
+    return color == BLACK ? ray_attacks<RAY_N>(sq, occ) : ray_attacks<RAY_S>(sq, occ);
+}
+
 // 起動時に1回だけ呼ぶ初期化関数
 inline void init_bitboards() {
+    for (int d = 0; d < RAY_NUM; ++d) {
+        for (int sq = 0; sq < 81; ++sq) {
+            RAY_BB[d][sq] = Bitboard();
+            int x = sq % 9 + kRayDx[d], y = sq / 9 + kRayDy[d];
+            while (x >= 0 && x < 9 && y >= 0 && y < 9) {
+                RAY_BB[d][sq].set(y * 9 + x);
+                x += kRayDx[d]; y += kRayDy[d];
+            }
+        }
+    }
     for (int sq1 = 0; sq1 < 81; ++sq1) {
         for (int sq2 = 0; sq2 < 81; ++sq2) {
             LINE_BB[sq1][sq2] = Bitboard();
@@ -245,24 +304,15 @@ public:
     static constexpr Dir kDirsOrtho[4] = { {0, -1}, {0, 1}, {-1, 0}, {1, 0} };
     static constexpr Dir kDirDown[1] = { {0, 1} };
     static constexpr Dir kDirUp[1] = { {0, -1} };
+    // dirs の各方向の飛び駒の利き（光線の表を引く。結果は1マスずつ進めて調べるのと同じ）
     Bitboard get_slider_attacks(int sq, DirList dirs) const {
         Bitboard attacks;
-        Bitboard occ = occupied();
-        int kx = sq % 9;
-        int ky = sq / 9;
-
+        const Bitboard occ = occupied();
         for (const auto& d : dirs) {
-            int x = kx;
-            int y = ky;
-            while (true) {
-                x += d.dx;
-                y += d.dy;
-                if (x < 0 || x > 8 || y < 0 || y > 8) break; // 盤外に出たらストップ
-
-                int target = y * 9 + x;
-                attacks.set(target); // 利きをセット
-                if (occ.test(target)) break; // 何かの駒にぶつかったらストップ（その駒を取る手は合法なので含める）
-            }
+            if (d.dx == 0) attacks = attacks | (d.dy > 0 ? ray_attacks<RAY_S>(sq, occ) : ray_attacks<RAY_N>(sq, occ));
+            else if (d.dy == 0) attacks = attacks | (d.dx > 0 ? ray_attacks<RAY_E>(sq, occ) : ray_attacks<RAY_W>(sq, occ));
+            else if (d.dy > 0) attacks = attacks | (d.dx > 0 ? ray_attacks<RAY_SE>(sq, occ) : ray_attacks<RAY_SW>(sq, occ));
+            else attacks = attacks | (d.dx > 0 ? ray_attacks<RAY_NE>(sq, occ) : ray_attacks<RAY_NW>(sq, occ));
         }
         return attacks;
     }
@@ -325,97 +375,34 @@ public:
 
         // 4. 香車の利き（相手が先手なら上から降ってくるので、下(0, 1)に向かって光線を飛ばす）
         // 飛び駒の種類ごとに、相手にその駒が無ければ利きは計算しない（結果は同じ）
+        const Bitboard occ = occupied();
         const Bitboard lances = type_bb[LANCE] & attackers;
-        DirList lance_dirs = (by_color == BLACK) ? DirList{ kDirDown, 1 } : DirList{ kDirUp, 1 };
-        if (lances.is_not_empty() && (get_slider_attacks(sq, lance_dirs) & lances)) return true;
+        if (lances.is_not_empty() && (lance_attacks(1 - by_color, sq, occ) & lances)) return true;
 
         // 5. 角・馬の斜めスライド利き
         const Bitboard bishops = (type_bb[BISHOP] | type_bb[PROM_BISHOP]) & attackers;
-        DirList bishop_dirs{ kDirsDiag, 4 };
-        if (bishops.is_not_empty() && (get_slider_attacks(sq, bishop_dirs) & bishops)) return true;
+        if (bishops.is_not_empty() && (bishop_attacks(sq, occ) & bishops)) return true;
 
         // 6. 飛・龍の上下左右スライド利き
         const Bitboard rooks = (type_bb[ROOK] | type_bb[PROM_ROOK]) & attackers;
-        DirList rook_dirs{ kDirsOrtho, 4 };
-        if (rooks.is_not_empty() && (get_slider_attacks(sq, rook_dirs) & rooks)) return true;
+        if (rooks.is_not_empty() && (rook_attacks(sq, occ) & rooks)) return true;
 
         return false;
     }
+    // sq に利いている attacker_color の駒のマス（表を引く。駒ごとの利きの向きは、守る側 us の向きの表を逆に使う）
     inline Bitboard get_attackers_to(int sq, int attacker_color) const {
-        Bitboard attackers(0, 0);
-        int us = 1 - attacker_color;
-        int kx = sq % 9; int ky = sq / 9;
-
-        // 1. 歩
-        int p_from = sq + (attacker_color == BLACK ? 9 : -9);
-        if (p_from >= 0 && p_from < 81 && type_bb[PAWN].test(p_from) && color_bb[attacker_color].test(p_from)) attackers.set(p_from);
-
-        // 2. 桂馬
-        int fw = (attacker_color == BLACK) ? 1 : -1;
-        if (kx - 1 >= 0 && ky + fw * 2 >= 0 && ky + fw * 2 < 9) {
-            int n_from = (ky + fw * 2) * 9 + (kx - 1);
-            if (type_bb[KNIGHT].test(n_from) && color_bb[attacker_color].test(n_from)) attackers.set(n_from);
-        }
-        if (kx + 1 < 9 && ky + fw * 2 >= 0 && ky + fw * 2 < 9) {
-            int n_from = (ky + fw * 2) * 9 + (kx + 1);
-            if (type_bb[KNIGHT].test(n_from) && color_bb[attacker_color].test(n_from)) attackers.set(n_from);
-        }
-
-        // 3. 銀・金・玉・成駒 (近接)
-        int dx8[8] = { -1,  0,  1, -1, 1, -1, 0, 1 };
-        int dy8[8] = { -1, -1, -1,  0, 0,  1, 1, 1 };
-        for (int d = 0; d < 8; ++d) {
-            int nx = kx + dx8[d]; int ny = ky + dy8[d];
-            if (nx >= 0 && nx < 9 && ny >= 0 && ny < 9) {
-                int from = ny * 9 + nx;
-                if (color_bb[attacker_color].test(from)) {
-                    bool is_forward = (dy8[d] == fw);
-                    bool is_side = (dy8[d] == 0);
-                    bool is_backward = (dy8[d] == -fw);
-                    bool is_straight = (dx8[d] == 0);
-                    bool is_diag = (dx8[d] != 0 && dy8[d] != 0);
-
-                    if (type_bb[KING].test(from)) attackers.set(from);
-                    else if (type_bb[SILVER].test(from) && (is_forward || is_diag)) attackers.set(from);
-                    else if ((type_bb[GOLD].test(from) || type_bb[PROM_PAWN].test(from) || type_bb[PROM_LANCE].test(from) || type_bb[PROM_KNIGHT].test(from) || type_bb[PROM_SILVER].test(from))
-                        && (is_forward || is_side || (is_backward && is_straight))) attackers.set(from);
-                    else if (type_bb[PROM_ROOK].test(from) && is_diag) attackers.set(from);
-                    else if (type_bb[PROM_BISHOP].test(from) && (is_straight || is_side)) attackers.set(from);
-                }
-            }
-        }
-
-        // 4. 香・飛・角 (スライダー)
-        int dx4[4] = { 0, 0, -1, 1 };
-        int dy4[4] = { -1, 1, 0, 0 };
-        for (int d = 0; d < 4; ++d) {
-            for (int step = 1; step < 9; ++step) {
-                int nx = kx + dx4[d] * step; int ny = ky + dy4[d] * step;
-                if (nx < 0 || nx >= 9 || ny < 0 || ny >= 9) break;
-                int from = ny * 9 + nx;
-                if (color_bb[us].test(from)) break;
-                if (color_bb[attacker_color].test(from)) {
-                    if (type_bb[ROOK].test(from) || type_bb[PROM_ROOK].test(from)) attackers.set(from);
-                    if (type_bb[LANCE].test(from) && dx4[d] == 0 && dy4[d] == fw) attackers.set(from);
-                    break;
-                }
-            }
-        }
-        int dxd[4] = { -1, 1, -1, 1 };
-        int dyd[4] = { -1, -1, 1, 1 };
-        for (int d = 0; d < 4; ++d) {
-            for (int step = 1; step < 9; ++step) {
-                int nx = kx + dxd[d] * step; int ny = ky + dyd[d] * step;
-                if (nx < 0 || nx >= 9 || ny < 0 || ny >= 9) break;
-                int from = ny * 9 + nx;
-                if (color_bb[us].test(from)) break;
-                if (color_bb[attacker_color].test(from)) {
-                    if (type_bb[BISHOP].test(from) || type_bb[PROM_BISHOP].test(from)) attackers.set(from);
-                    break;
-                }
-            }
-        }
-        return attackers;
+        const int us = 1 - attacker_color;
+        const Bitboard occ = occupied();
+        const Bitboard golds = type_bb[GOLD] | type_bb[PROM_PAWN] | type_bb[PROM_LANCE] | type_bb[PROM_KNIGHT] | type_bb[PROM_SILVER];
+        Bitboard a = (PAWN_ATTACKS[us][sq] & type_bb[PAWN])
+                   | (KNIGHT_ATTACKS[us][sq] & type_bb[KNIGHT])
+                   | (SILVER_ATTACKS[us][sq] & type_bb[SILVER])
+                   | (GOLD_ATTACKS[us][sq] & golds)
+                   | (KING_ATTACKS[sq] & (type_bb[KING] | type_bb[PROM_BISHOP] | type_bb[PROM_ROOK]))
+                   | (lance_attacks(us, sq, occ) & type_bb[LANCE])
+                   | (rook_attacks(sq, occ) & (type_bb[ROOK] | type_bb[PROM_ROOK]))
+                   | (bishop_attacks(sq, occ) & (type_bb[BISHOP] | type_bb[PROM_BISHOP]));
+        return a & color_bb[attacker_color];
     }
     Bitboard get_pinned(int us) const {
         Bitboard pinned;
