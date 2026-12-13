@@ -150,6 +150,7 @@ const SearchFlag kSearchFlags[] = {
     {"SearchLMRCheck", &search::Options::search_lmr_check},
     {"SearchLMRCapture", &search::Options::search_lmr_capture},
     {"SearchPromoSEE", &search::Options::search_promo_see},
+    {"SearchStagedGen", &search::Options::search_staged_gen},
     {"SearchQRecap", &search::Options::search_qrecap},
     {"SearchLMR2", &search::Options::search_lmr2},
     {"SearchTTKeepDeep", &search::Options::search_tt_keep},

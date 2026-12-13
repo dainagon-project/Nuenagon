@@ -96,6 +96,14 @@ inline int best_index(const int* s, int i, int n) {
     return bi;
 }
 
+// まだ SEE を求めていない取る手の点数の帯：得な取る手の点数（(1 << 28) + v）の代わりに kCapUnchecked + v を置く。
+// 置換表の手（1 << 30）より下、ほかのどの点数よりも上
+constexpr int kCapUnchecked = 1 << 29;
+constexpr int kCapUncheckedLo = kCapUnchecked - (1 << 26);
+// SearchStagedGen：点数をまだ求めていない静かな手の印。キラー・カウンター手（1 << 25）のすぐ下で、
+// どの静かな手の点数（履歴 + 連続履歴。1 << 25 より小さい）よりも上
+constexpr int kLazyQuiet = (1 << 25) - 1;
+
 int hist_index(const Move& m) { return m.is_drop ? 81 + m.type : m.from; }
 
 // 手の鍵：駒種（成りを含む）×到達マス。連続履歴の添字になる
@@ -363,6 +371,8 @@ public:
     int see(const Move& m) const;                 // 静的交換評価（SEE）。手を指したときの駒の損得（内部の単位）
     int quiet_score(const Move& m, int ply) const;  // 静かな手の並べ替えの点数（履歴＋連続履歴）
     int order_score(const Move& m, const Move& tt_move, bool has_tt, int ply, const std::vector<HintEntry>* hint) const;
+    int next_best(const Move* moves, int* score, int i, int n, int ply) const;
+    int quiet_order_score(const Move& m, int ply) const;
     void record_quiet_cutoff(const Move& m, int depth, int ply, const Move* quiets, int nq);
     void update_quiet(const Move& m, int bonus, int ply);
     bool find_mate1(const Move* moves, int n, Move& out) const;  // 1手で詰む手（§E11。自玉の安全と、詰みを確かめる）
@@ -542,8 +552,7 @@ int Worker::order_score(const Move& m, const Move& tt_move, bool has_tt, int ply
         const int attacker = kPieceValue[b.pieces[m.from] & 15];
         const int ch = (sh_.opt.search_cap_hist || sh_.opt.search_cap_hist_sq) ? caphist_[cap_index(m)] / 16 : 0;
         if (!sh_.opt.search_order_see) return (1 << 28) + victim * 8 - attacker / 8 + ch;
-        if (see(m) >= 0) return (1 << 28) + victim * 8 - attacker / 8 + ch;
-        return -(1 << 29) + victim * 8 - attacker / 8 + ch;
+        return kCapUnchecked + victim * 8 - attacker / 8 + ch;  // SEE は、この手の順が来たときに next_best で求める
     }
     if (m.is_promote) {
         // SearchPromoSEE：成った駒をただで取られる成り（SEE が負）は、損な取る手と同じ帯（静かな手の後ろ）に置く
@@ -557,8 +566,38 @@ int Worker::order_score(const Move& m, const Move& tt_move, bool has_tt, int ply
     }
     if (same_move(killers_[ply][0], m) || same_move(killers_[ply][1], m)) return 1 << 25;
     if (sh_.opt.search_counter_move && cur_key_[ply] >= 0 && same_move(counter_[cur_key_[ply]], m)) return 1 << 25;
+    if (sh_.opt.search_staged_gen) return kLazyQuiet;  // 点数は next_best で、静かな手の順が来たときに求める
+    return quiet_order_score(m, ply);
+}
+
+int Worker::quiet_order_score(const Move& m, int ply) const {
     if (sh_.opt.search_drop_late && m.is_drop) return quiet_score(m, ply) - (1 << 22);  // N8：打つ手は、他の静かな手の後ろ
     return quiet_score(m, ply);
+}
+
+// 次に読む手の位置（i..n-1 で点数が最大、同じ点数なら前にある手）。SEE をまだ求めていない取る手が選ばれたら、
+// ここで SEE を求めて本当の点数に直し、損な取る手なら選び直す。
+// 点数の帯は、得な取る手が損な取る手を含むどの手よりも上で、未確かめの取る手どうしの順は本当の点数の順と同じ。
+// 損な取る手に直しても手の位置は動かさないので、読む手の順は、全部の SEE を先に求めたときと同じになる
+// SearchStagedGen で、まだ点数を求めていない静かな手（kLazyQuiet）が選ばれたら、残りの静かな手の点数をまとめて求めて選び直す
+int Worker::next_best(const Move* moves, int* score, int i, int n, int ply) const {
+    for (;;) {
+        const int bi = best_index(score, i, n);
+        const int sc = score[bi];
+        if (sc == kLazyQuiet) {
+            for (int j = i; j < n; j++) {
+                if (score[j] == kLazyQuiet) score[j] = quiet_order_score(moves[j], ply);
+            }
+            continue;
+        }
+        if (sc < kCapUncheckedLo || sc >= (1 << 30)) return bi;
+        const int v = sc - kCapUnchecked;
+        if (see(moves[bi]) >= 0) {
+            score[bi] = (1 << 28) + v;
+            return bi;
+        }
+        score[bi] = -(1 << 29) + v;
+    }
 }
 
 void Worker::update_quiet(const Move& m, int bonus, int ply) {
@@ -751,7 +790,7 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
 
     for (int i = 0; i < n; i++) score[i] = order_score(moves[i], Move{}, false, ply, nullptr);
     for (int i = 0; i < n; i++) {
-        const int bi = best_index(score, i, n);
+        const int bi = next_best(moves, score, i, n, ply);
         std::swap(moves[i], moves[bi]);
         std::swap(score[i], score[bi]);
 
@@ -929,12 +968,17 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     MoveBuf& mb = buf_[ply];
     Move* moves = mb.moves;
     int* score = mb.score;
-    const int n = (in_check || !o.search_lazy_legal) ? (int)(game_.gen_legal(moves) - moves)
-                                                     : (int)(game_.gen_pseudo(moves) - moves);
-    if (n == 0) return -(kMate - ply);  // 手が無い＝負け（王手されていれば詰み）
+    // SearchStagedGen：1手詰めを調べない局面で、置換表の手が静かな手でなければ、取る手だけを先に作る（残りは後で作る）
+    const bool mate1_here = o.search_mate1 && !in_check && depth >= 2 && !excl;
+    bool rest_pending = o.search_staged_gen && !in_check && o.search_lazy_legal && !mate1_here &&
+                        !(has_tt && !is_capture(game_.board, tt_move));
+    int n = (in_check || !o.search_lazy_legal) ? (int)(game_.gen_legal(moves) - moves)
+            : rest_pending                       ? (int)(game_.gen_captures(moves) - moves)
+                                                 : (int)(game_.gen_pseudo(moves) - moves);
+    if (n == 0 && !rest_pending) return -(kMate - ply);  // 手が無い＝負け（王手されていれば詰み）
 
     // 1手詰め（§E11）：王手で詰む手があれば、その値を返す（TT には入れない）
-    if (o.search_mate1 && !in_check && depth >= 2 && !excl) {
+    if (mate1_here) {
         Move mate{};
         if (find_mate1(moves, n, mate)) {
             if (pv_node) set_pv(ply, mate);
@@ -976,8 +1020,21 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     Move quiets[kMaxQuiets];
     int ncap = 0;   // 試した取る手（SearchCapHist のときに減点する）
     int cap_tried[kMaxQuiets];
-    for (int i = 0; i < n; i++) {
-        const int bi = best_index(score, i, n);
+    for (int i = 0;; i++) {
+        // SearchStagedGen：得な取る手を読み終えたら、残りの手（取らない手）を作って加える
+        if (rest_pending && (i >= n || next_best(moves, score, i, n, ply) >= 0) && (i >= n || score[best_index(score, i, n)] < (1 << 28) - (1 << 26))) {
+            Move rest[MAX_LEGAL_MOVES];
+            const int nr = (int)(game_.gen_pseudo(rest) - rest);
+            for (int k = 0; k < nr; k++) {
+                if (is_capture(game_.board, rest[k])) continue;
+                moves[n] = rest[k];
+                score[n] = order_score(rest[k], tt_move, has_tt, ply, hint);
+                n++;
+            }
+            rest_pending = false;
+        }
+        if (i >= n) break;
+        const int bi = next_best(moves, score, i, n, ply);
         std::swap(moves[i], moves[bi]);
         std::swap(score[i], score[bi]);
         const Move m = moves[i];
@@ -1141,6 +1198,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         if (capture && ncap < kMaxQuiets) cap_tried[ncap++] = cidx;
     }
     // 除く手だけしか無いときは、手が無い（詰み）ではなく、α 以下の値（singular の確かめで延長させる）
+    if (n == 0) return -(kMate - ply);  // 取る手も残りの手も無い（SearchStagedGen で後から作った場合）
     if (legal == 0) return excl ? alpha : -(kMate - ply);  // 合法手が無い（王手されていれば詰み。N4 の決まり）
 
     const int bound = best >= beta ? kLower : (best > alpha0 ? kExact : kUpper);
