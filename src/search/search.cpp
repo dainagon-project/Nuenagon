@@ -1444,6 +1444,13 @@ Job::Job(const Game& root, const Limits& lim, const Options& opt, const EvalRef&
         sh_.opt.search_cap_hist_sq = true;
         sh_.opt.search_staged_gen = true;
     }
+    // SearchCoreD：根幹の D の組（延長と削減）。improving・IIR・singular・ProbCut
+    if (opt.search_core_d) {
+        sh_.opt.search_improving = true;
+        sh_.opt.search_iir = true;
+        sh_.opt.search_singular = true;
+        sh_.opt.search_probcut = true;
+    }
     sh_.lmr = build_lmr(opt.search_p_lmr_base, opt.search_p_lmr_div);
     sh_.ev = ev;
     sh_.sink = std::move(sink);

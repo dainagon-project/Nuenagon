@@ -97,6 +97,7 @@ struct Options {
     bool search_exact_check_guard = false; // SearchExactCheckGuard：枝刈りから外す「王手になりうる手」を、盤の駒を置き換えて確かめた本当の王手だけに絞る
     bool search_core_a = true;          // SearchCoreA：根幹の A の組（HistoryGravity・CapHistSq・StagedGen）をまとめて使う
     bool search_core_c = false;         // SearchCoreC：根幹の C の組（RFP と futility を残り深さ 7 まで広げ、評価が2手前より上がっているかで余裕を変える。広げた深さでは本当の王手を刈らない）
+    bool search_core_d = false;         // SearchCoreD：根幹の D の組（improving・IIR・singular・ProbCut）をまとめて使う
     bool search_staged_gen = false;     // SearchStagedGen：取る手を先に作り、静かな手は取る手を読み終えてから作る。静かな手の並べ替えの点数も、その順が来てから求める
     bool search_hist_prune = false;     // SearchHistPrune：連続履歴が悪い静かな手を、浅い深さで飛ばす
     bool search_lmr2 = false;          // SearchLMR2：LMR を取る手にも、残り深さ 2 以上に広げる。カット・TT の手・履歴で調整
