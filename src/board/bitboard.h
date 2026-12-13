@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <cstdint>
 #include <vector>
 #include <string>
@@ -316,6 +316,10 @@ public:
         }
         return attacks;
     }
+    // Dainagon と同じ呼び方（方向を std::vector で渡す）。結果は上と同じ
+    Bitboard get_slider_attacks(int sq, const std::vector<Dir>& dirs) const {
+        return get_slider_attacks(sq, DirList{ dirs.data(), (int)dirs.size() });
+    }
 
     void do_move(const Move& m) {
         int us = turn;
@@ -356,6 +360,7 @@ public:
     }
 
     bool is_attacked(int sq, int by_color) const {
+        if (sq < 0 || sq >= 81) return false;  // 玉の無い側（king_sq が -1）は、王手されていないとする
         return is_attacked_occ(sq, by_color, occupied(), color_bb[by_color]);
     }
     // 盤の駒の配置を occ、by_color の駒を attackers（取られる駒を除いたものなど）とみなして、sq に利きがあるか
@@ -392,6 +397,8 @@ public:
     }
     // sq に利いている attacker_color の駒のマス（表を引く。駒ごとの利きの向きは、守る側 us の向きの表を逆に使う）
     inline Bitboard get_attackers_to(int sq, int attacker_color) const {
+        // 玉の無い側（詰将棋の攻め方など）は king_sq が -1。盤の外のマスには、何も利いていないとする
+        if (sq < 0 || sq >= 81) return Bitboard();
         const int us = 1 - attacker_color;
         const Bitboard occ = occupied();
         const Bitboard golds = type_bb[GOLD] | type_bb[PROM_PAWN] | type_bb[PROM_LANCE] | type_bb[PROM_KNIGHT] | type_bb[PROM_SILVER];

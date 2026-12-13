@@ -20,10 +20,15 @@ add_executable(nuenagon
   src/platform/cpu_affinity.cpp
   src/platform/file_util.cpp
   src/eval/nnue/nnue.cpp
+  src/mate/dfpn_tt_size.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(nuenagon PRIVATE Threads::Threads)
-target_include_directories(nuenagon PRIVATE src)
+# src/board と src/mate のヘッダは Dainagon と同じ名前・同じ並び（同じフォルダに置く前提の #include）で書く。
+# Dainagon の engine/C++ にそのまま入れ替えられるようにするため（docs/DAINAGON_COMPAT.md）
+target_include_directories(nuenagon PRIVATE src src/board src/mate)
+# Nuenagon は ONNX Runtime を使わないので、shogi_utils.h の NN 入力（make_features）を外す
+target_compile_definitions(nuenagon PRIVATE SHOGI_NO_NN_FEATURES)
 
 # SIMD（AVX2）を使うか。ON なら AVX2 のコードを使い、OFF なら SIMD を使わない、どの x86-64 でも動くコードにする。
 # 結果は両方で同じになる（tests/test_n5_acceptance.py が確かめる）。

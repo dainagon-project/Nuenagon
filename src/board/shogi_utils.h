@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <vector>
 #include <string>
 #include <cstring>
@@ -7,6 +7,9 @@
 #include <map>
 #include <sstream> // 追加
 #include <cctype>  // 追加
+#ifndef SHOGI_NO_NN_FEATURES
+#include <onnxruntime_cxx_api.h>  // Dainagon の NN 入力（make_features）だけが使う
+#endif
 #include "bitboard.h"
 
 // 定数定義
@@ -887,3 +890,115 @@ inline uint64_t Board::calc_zobrist_key_full() const {
 
     return key;
 }
+
+// ---- Dainagon の NN 入力の特徴量（Dainagon の shogi_utils.h と同じ）----
+// Nuenagon は ONNX Runtime を使わないので、SHOGI_NO_NN_FEATURES を定義してこの部分を外す（CMakeLists.txt）。
+// Dainagon はこのファイルをそのまま使えば、今までどおり BoardFeatures と make_features が使える
+#ifndef SHOGI_NO_NN_FEATURES
+struct alignas(64) BoardFeatures {
+    Ort::Float16_t data[55 * 81];
+};
+
+// ★完全版 特徴量生成 (55チャンネルすべて埋める)
+inline void make_features(const Board& b, BoardFeatures& features) {
+    // 0.0f で初期化
+    std::fill(features.data, features.data + 55 * 81, Ort::Float16_t(0.0f));
+    bool is_white = (b.turn == WHITE);
+
+    // 1.0f を表す FP16 定数
+    const Ort::Float16_t f16_one(1.0f);
+
+    // 180度回転 (80 - sq)
+    auto get_py_target = [&](int sq) {
+        return is_white ? (80 - sq) : sq;
+        };
+
+    auto set_feat = [&](int ch, int sq) {
+        features.data[ch * 81 + get_py_target(sq)] = f16_one;
+        };
+
+    // 駒番号の翻訳 (金=6, 角=4, 飛=5)
+    auto get_py_offset = [](int type) {
+        if (type == PROM_BISHOP) return 12; // 馬 (26ch)
+        if (type == PROM_ROOK) return 13;   // 龍 (27ch)
+        return type - 1;
+        };
+
+    // 1. 盤上の駒 (0-27)
+    for (int sq = 0; sq < 81; ++sq) {
+        int val = b.pieces[sq];
+        if (val == 0) continue;
+        int type = val & 15;
+        int color = (val > 16) ? WHITE : BLACK;
+        int ch_base = (color == b.turn) ? 0 : 14;
+        set_feat(ch_base + get_py_offset(type), sq);
+    }
+
+    // 2. 持ち駒 (28-41)
+    int piece_order[] = { PAWN, LANCE, KNIGHT, SILVER, GOLD, BISHOP, ROOK };
+    for (int i = 0; i < 7; ++i) {
+        int pt = piece_order[i];
+        // floatで計算してからOrt::Float16_tへ変換
+        Ort::Float16_t self_v16(b.hand[b.turn][pt] / 10.0f);
+        Ort::Float16_t opp_v16(b.hand[1 - b.turn][pt] / 10.0f);
+
+        for (int s = 0; s < 81; s++) {
+            features.data[(28 + i) * 81 + s] = self_v16;
+            features.data[(35 + i) * 81 + s] = opp_v16;
+        }
+    }
+
+    // 3. 大駒の利き (42-45)
+    int attacks[32];
+    for (int sq = 0; sq < 81; ++sq) {
+        int val = b.pieces[sq];
+        if (val == 0) continue;
+        int type = val & 15;
+        if (type != ROOK && type != BISHOP && type != PROM_ROOK && type != PROM_BISHOP) continue;
+
+        int color = (val > 16) ? WHITE : BLACK;
+        bool is_self = (color == b.turn);
+        bool is_rook_type = (type == ROOK || type == PROM_ROOK);
+        int ch = is_self ? (is_rook_type ? 42 : 43) : (is_rook_type ? 44 : 45);
+
+        int count = 0;
+        b.get_attacks(sq, type, color, attacks, count);
+        for (int i = 0; i < count; ++i) set_feat(ch, attacks[i]);
+    }
+
+    // 4. 玉の周辺 (46-49)
+    int kings[2] = { b.king_sq[b.turn], b.king_sq[1 - b.turn] };
+    int base_chs[2] = { 46, 48 };
+    for (int k = 0; k < 2; ++k) {
+        int k_sq = kings[k];
+        if (k_sq < 0) continue;
+        int ky = k_sq / 9; int kx = k_sq % 9;
+        for (int r = 2; r <= 3; ++r) {
+            int ch = base_chs[k] + (r - 2);
+            for (int dy = -r; dy <= r; ++dy) {
+                for (int dx = -r; dx <= r; ++dx) {
+                    int ny = ky + dy; int nx = kx + dx;
+                    if (ny >= 0 && ny < 9 && nx >= 0 && nx < 9) set_feat(ch, ny * 9 + nx);
+                }
+            }
+        }
+    }
+
+    // 5. その他 (50-54)
+    if (b.is_attacked(b.king_sq[b.turn], 1 - b.turn)) {
+        for (int s = 0; s < 81; s++) features.data[50 * 81 + s] = f16_one;
+    }
+
+    Ort::Float16_t prog_v16((std::min)(b.move_count / 200.0f, 1.0f));
+    //for (int s = 0; s < 81; s++) features.data[51 * 81 + s] = prog_v16;
+
+    for (int y = 0; y < 9; ++y) {
+        for (int x = 0; x < 9; ++x) {
+            int sq = y * 9 + x;
+            features.data[52 * 81 + sq] = Ort::Float16_t(x / 8.0f);
+            features.data[53 * 81 + sq] = Ort::Float16_t(y / 8.0f);
+        }
+    }
+    //if (b.last_to_sq != -1) set_feat(54, b.last_to_sq);
+}
+#endif  // SHOGI_NO_NN_FEATURES

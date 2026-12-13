@@ -1,14 +1,16 @@
-#pragma once
+﻿#pragma once
 #include <vector>
 #include <string>
 #include <atomic>
 #include <algorithm>
 #include <chrono>
-#include "board/shogi_utils.h"
-#include "board/zobrist.h"
+#include "shogi_utils.h"
+#include "zobrist.h"
 
 const int DFPN_INF = 999999;
-inline int DFPN_TT_SIZE = 1 << 20; // 2 のべき乗（インデックスをマスクで求めるため）
+// 表の大きさ（2 のべき乗。インデックスをマスクで求めるため）。定義は使う側に置く（Dainagon は chunagon の .cpp、
+// Nuenagon は src/mate/dfpn_tt_size.cpp）。Dainagon の dfpn.h と同じ宣言にして、このファイルをそのまま入れ替えられるようにする
+extern int DFPN_TT_SIZE;
 
 struct DfpnNode {
     uint64_t key = 0;
@@ -37,7 +39,9 @@ public:
     void set_max_nodes(long long limit) { max_nodes = limit; }
     // 締め切り（steady_clock のミリ秒）。過ぎたら探索を打ち切る（詰みが見つからなかった扱い）
     void set_deadline_ms(long long ms) { deadline_ms = ms; }
+    // 表を DFPN_TT_SIZE の大きさで作り直す（Dainagon は DFPN_TT_SIZE を変えてからこれを呼ぶ）
     void resize_hash() {
+        tt_size = DFPN_TT_SIZE;
         tt.clear();
         tt.resize(tt_size);
     }
