@@ -145,6 +145,7 @@ const SearchFlag kSearchFlags[] = {
     {"SearchRFP2", &search::Options::search_rfp2},
     {"SearchFut2", &search::Options::search_fut2},
     {"SearchHistPrune", &search::Options::search_hist_prune},
+    {"SearchExactCheckGuard", &search::Options::search_exact_check_guard},
     {"SearchQRecap", &search::Options::search_qrecap},
     {"SearchLMR2", &search::Options::search_lmr2},
     {"SearchTTKeepDeep", &search::Options::search_tt_keep},
