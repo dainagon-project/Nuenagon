@@ -163,8 +163,8 @@ private:
         uint64_t key = board.get_zobrist_key();
         int idx = key & (tt_size - 1);
 
-        // ノードの展開
-        if (tt[idx].key != key || !tt[idx].is_expanded) {
+        // ノードの展開。表の同じ場所が、読んでいる途中に別の局面（子孫など）で上書きされたときにも、展開し直す
+        auto expand = [&]() {
             tt[idx].key = key;
             tt[idx].moves = board.get_tsume_moves_fast(is_or_node);
             tt[idx].child_keys.clear();
@@ -184,13 +184,19 @@ private:
             }
             tt[idx].pn = is_or_node ? 1 : (int)tt[idx].moves.size();
             tt[idx].dn = is_or_node ? (int)tt[idx].moves.size() : 1;
-        }
+        };
+        if (tt[idx].key != key || !tt[idx].is_expanded) expand();
 
         if (tt[idx].pn == 0 || tt[idx].dn == 0) return;
 
         path_keys.push_back(key);
 
-        while (tt[idx].pn < pn_th && tt[idx].dn < dn_th && searching_flag->load() && !abort_search) {
+        while (searching_flag->load() && !abort_search) {
+            // 子を読んでいる間に、この局面の表の場所が別の局面で上書きされていたら、展開し直す。
+            // 上書きされたまま続けると、別の局面の手（持っていない駒を打つ手や、玉を取る手）を指してしまう
+            if (tt[idx].key != key) expand();
+            if (tt[idx].pn == 0 || tt[idx].dn == 0) break;
+            if (tt[idx].pn >= pn_th || tt[idx].dn >= dn_th) break;
             int best_c = -1;
             int min_pn = DFPN_INF, min_pn2 = DFPN_INF;
             int min_dn = DFPN_INF, min_dn2 = DFPN_INF;

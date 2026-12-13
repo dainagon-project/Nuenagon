@@ -698,7 +698,8 @@ inline bool has_legal_moves(const Position& pos) {
                 if (pos.king_move_safe(m->from, m->to, us)) return true;
             }
             else if (target_sq.test(m->to)) {
-                if (!pinned.test(m->from) || LINE_BB[pos.king_sq[us]][m->from].test(m->to)) return true;
+                // 打つ手は動かす駒が無いので、ピンを見ない（from = -1 で表を引かない）
+                if (m->is_drop || !pinned.test(m->from) || LINE_BB[pos.king_sq[us]][m->from].test(m->to)) return true;
             }
         }
         return false;
@@ -738,7 +739,8 @@ inline Move* generate_moves(const Position& pos, Move* move_list) {
                 if (pos.king_move_safe(m->from, m->to, us)) *move_list++ = *m;
             }
             else if (target_sq.test(m->to)) { // ターゲットマスのみを通す！
-                if (!pinned.test(m->from) || LINE_BB[pos.king_sq[us]][m->from].test(m->to)) {
+                // 打つ手は動かす駒が無いので、ピンを見ない（from = -1 で表を引かない）
+                if (m->is_drop || !pinned.test(m->from) || LINE_BB[pos.king_sq[us]][m->from].test(m->to)) {
                     if (m->is_drop && m->type == PAWN) { // 打ち歩詰めチェック
                         Position next_pos = pos; next_pos.do_move(*m);
                         if (next_pos.is_attacked(next_pos.king_sq[opp], us)) {
