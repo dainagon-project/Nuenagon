@@ -871,6 +871,11 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     eval_stack_[ply] = static_eval;
     const bool improving = o.search_improving && !in_check && ply >= 2 && eval_stack_[ply - 2] != kNoEval &&
                            static_eval > eval_stack_[ply - 2];
+    // SearchCoreC：RFP と futility の余裕にだけ使う「評価が2手前より上がっている」（LMR・LMP の improving とは別）
+    const bool core_c = o.search_core_c;
+    const bool imp_c = core_c && !in_check && ply >= 2 && eval_stack_[ply - 2] != kNoEval && static_eval > eval_stack_[ply - 2];
+    const int rfp_depth = core_c ? std::max(o.search_rfp_depth, 7) : o.search_rfp_depth;
+    const int fut_depth = core_c ? std::max(o.search_p_fut_depth, 7) : o.search_p_fut_depth;
     const bool prune_ok = !pv_node && !in_check;  // 枝刈りをしてよい節点（PV でなく、王手を受けていない）
     // 相手の玉が囲まれている節点（SearchKingDanger）：減らす・刈るのは危ない
     const bool danger = o.search_king_danger && !in_check && king_boxed();
@@ -919,8 +924,8 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     }
 
     // reverse futility（RFP）：評価が β を大きく超えているなら、浅い探索を省いてそのまま返す
-    if (o.search_rfp && prune_ok && depth <= o.search_rfp_depth && std::abs(beta) < kMateBound && !(o.search_rfp_guard && king_boxed()) &&
-        static_eval - o.search_rfp_margin * depth + (improving ? o.search_p_rfp_improving : 0) >= beta) {
+    if (o.search_rfp && prune_ok && depth <= rfp_depth && std::abs(beta) < kMateBound && !(o.search_rfp_guard && king_boxed()) &&
+        static_eval - o.search_rfp_margin * depth + ((core_c ? imp_c : improving) ? o.search_p_rfp_improving : 0) >= beta) {
         if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt(static_eval, ply), kLower, Move{}, false);
         return static_eval;
     }
@@ -1071,6 +1076,10 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
             }
             return real_check == 1;
         };
+        // SearchCoreC：futility を残り深さ 7 まで広げる。広げた深さ（4〜7）では本当の王手は刈らず、改善していれば余裕を足す
+        if (core_c && prune_ok && legal > 0 && best > -kMateBound && !danger && quiet) {
+            if (depth > o.search_p_fut_depth && depth <= fut_depth && static_eval + o.search_futility_margin * depth + (imp_c ? o.search_futility_margin / 2 : 0) <= alpha && !keep()) continue;
+        }
         if (prune_ok && legal > 0 && best > -kMateBound && (o.search_exact_check_guard || !maybe_check) && !danger) {
             if (quiet && o.search_fut2 && depth <= o.search_p_fut2_depth &&
                 static_eval + o.search_p_fut2_base + o.search_p_fut2_slope * depth + std::clamp(quiet_score(m, ply) / 4096, -o.search_p_fut2_clamp, o.search_p_fut2_clamp) <= alpha && !keep()) continue;  // N8.3：親の futility
