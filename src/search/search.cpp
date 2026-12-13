@@ -1428,6 +1428,13 @@ Job::Job(const Game& root, const Limits& lim, const Options& opt, const EvalRef&
     sh_.tt = &tt;
     sh_.hints = opt.hint_weight > 0 ? hints : nullptr;  // hint_weight が 0 のときは、ヒントを使わない（§E5.5）
     sh_.opt = opt;
+    // SearchCoreA：根幹の A の組（履歴と並べ方）をまとめて使う。
+    // 履歴の減点（HistoryGravity）、取る手の履歴を行き先ごとに（CapHistSq）、取る手を先に作る（StagedGen）
+    if (opt.search_core_a) {
+        sh_.opt.search_history_gravity = true;
+        sh_.opt.search_cap_hist_sq = true;
+        sh_.opt.search_staged_gen = true;
+    }
     sh_.lmr = build_lmr(opt.search_p_lmr_base, opt.search_p_lmr_div);
     sh_.ev = ev;
     sh_.sink = std::move(sink);
