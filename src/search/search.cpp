@@ -314,7 +314,7 @@ public:
     Worker(Job::Shared& sh, const Game& root, int id)
         : sh_(sh), game_(root), id_(id), buf_(new MoveBuf[kMaxPly + 1]), history_(2 * kHistSize * 81, 0),
           cont_(kKeys * kKeys, 0), counter_(kKeys, Move{-1, -1, 0, false, false}),
-          corr_(2 * 81 * 81, 0), caphist_(2 * 16 * 16, 0) {
+          corr_(2 * 81 * 81, 0), caphist_(2 * 16 * 81 * 16, 0) {
         std::memset(killers_, 0, sizeof killers_);
         std::memset(pv_len_, 0, sizeof pv_len_);
         std::fill(cur_key_, cur_key_ + kMaxPly + 2, -1);
@@ -505,12 +505,14 @@ void Worker::cont_update(int ply, int k, int bonus) {
 // 取る手の履歴の添字：[手番][攻め駒の種類][取られる駒の種類]
 int Worker::cap_index(const Move& m) const {
     const Board& b = game_.board;
+    // SearchCapHistSq：動かす駒・行き先のマス・取られる駒の種類ごと（同じ駒の組でも、どこで取るかで分ける）
+    if (sh_.opt.search_cap_hist_sq) return ((b.turn * 16 + (b.pieces[m.from] & 15)) * 81 + m.to) * 16 + (b.pieces[m.to] & 15);
     return (b.turn * 16 + (b.pieces[m.from] & 15)) * 16 + (b.pieces[m.to] & 15);
 }
 
 // 取る手で β カットが起きたとき：この取る手を強め、先に試した取る手を弱める（SearchCapHist）
 void Worker::cap_cutoff(int cidx, int depth, const int* tried, int ntried) {
-    if (!sh_.opt.search_cap_hist || cidx < 0) return;
+    if (!(sh_.opt.search_cap_hist || sh_.opt.search_cap_hist_sq) || cidx < 0) return;
     const int bonus = std::min(depth * depth, sh_.opt.search_p_hist_bonus_cap);
     gravity(caphist_[cidx], bonus);
     for (int i = 0; i < ntried; i++) gravity(caphist_[tried[i]], -bonus);
@@ -538,7 +540,7 @@ int Worker::order_score(const Move& m, const Move& tt_move, bool has_tt, int ply
     if (is_capture(b, m)) {
         const int victim = kPieceValue[b.pieces[m.to] & 15];
         const int attacker = kPieceValue[b.pieces[m.from] & 15];
-        const int ch = sh_.opt.search_cap_hist ? caphist_[cap_index(m)] / 16 : 0;
+        const int ch = (sh_.opt.search_cap_hist || sh_.opt.search_cap_hist_sq) ? caphist_[cap_index(m)] / 16 : 0;
         if (!sh_.opt.search_order_see) return (1 << 28) + victim * 8 - attacker / 8 + ch;
         if (see(m) >= 0) return (1 << 28) + victim * 8 - attacker / 8 + ch;
         return -(1 << 29) + victim * 8 - attacker / 8 + ch;
@@ -1122,7 +1124,14 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                         count(SearchCounters::kCutNodes);
                         if (legal == 1) count(SearchCounters::kFirstCut);
                     }
-                    if (!capture) record_quiet_cutoff(m, depth, ply, quiets, nq);
+                    if (!capture) {
+                        record_quiet_cutoff(m, depth, ply, quiets, nq);
+                        // SearchCapHistSq：静かな手で切れたときも、先に試して切れなかった取る手を弱める
+                        if (sh_.opt.search_cap_hist_sq) {
+                            const int bonus = std::min(depth * depth, sh_.opt.search_p_hist_bonus_cap);
+                            for (int i = 0; i < ncap; i++) gravity(caphist_[cap_tried[i]], -bonus);
+                        }
+                    }
                     else cap_cutoff(cidx, depth, cap_tried, ncap);
                     break;
                 }
