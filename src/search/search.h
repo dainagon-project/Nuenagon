@@ -95,7 +95,7 @@ struct Options {
     bool search_lmr_capture = false;    // SearchLMRCapture：LMR を後ろの取る手・成る手にも使う（表の半分。SearchLMR2 がオフのとき）
     bool search_promo_see = false;      // SearchPromoSEE：取らない成りのうち、SEE が負の手（成った駒を取られて損をする手）は、静かな手の後ろ、損な取る手と同じ帯に並べる
     bool search_exact_check_guard = false; // SearchExactCheckGuard：枝刈りから外す「王手になりうる手」を、盤の駒を置き換えて確かめた本当の王手だけに絞る
-    bool search_core_a = false;         // SearchCoreA：根幹の A の組（HistoryGravity・CapHistSq・StagedGen）をまとめて使う
+    bool search_core_a = true;          // SearchCoreA：根幹の A の組（HistoryGravity・CapHistSq・StagedGen）をまとめて使う
     bool search_staged_gen = false;     // SearchStagedGen：取る手を先に作り、静かな手は取る手を読み終えてから作る。静かな手の並べ替えの点数も、その順が来てから求める
     bool search_hist_prune = false;     // SearchHistPrune：連続履歴が悪い静かな手を、浅い深さで飛ばす
     bool search_lmr2 = false;          // SearchLMR2：LMR を取る手にも、残り深さ 2 以上に広げる。カット・TT の手・履歴で調整
