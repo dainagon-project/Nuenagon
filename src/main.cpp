@@ -108,6 +108,7 @@ const SearchSpin kSearchSpins[] = {
     {"SearchSingularMargin", &search::Options::search_singular_margin, 0, 50},
     {"SearchProbCutMargin", &search::Options::search_probcut_margin, 0, 1000},
     {"SearchCorrRate", &search::Options::search_corr_rate, 1, 1024},
+    {"SearchKeepHistDecay", &search::Options::search_keep_hist_decay, 0, 100},
 };
 
 const SearchFlag kSearchFlags[] = {
@@ -157,6 +158,7 @@ const SearchFlag kSearchFlags[] = {
     {"SearchQRecap", &search::Options::search_qrecap},
     {"SearchLMR2", &search::Options::search_lmr2},
     {"SearchTTKeepDeep", &search::Options::search_tt_keep},
+    {"SearchKeepHist", &search::Options::search_keep_hist},
 };
 
 // 評価関数の設定（USI オプション §E2.3）と、読み込んだ重み
@@ -505,6 +507,7 @@ void cmd_evalbench(Game& game, const EvalState& ev, std::istringstream& in) {
 struct Engine {
     search::Options opt;
     search::TranspositionTable tt;
+    search::HistoryStore hist;   // SearchKeepHist：同じ対局のあいだ持ち越す履歴の表（usinewgame で消す）
     std::shared_ptr<search::HintTable> hints = std::make_shared<search::HintTable>();  // ジョブは作った時点の複製を見る（§E5.5）
     cpu::Topology topo = cpu::query_topology();  // CPU の構成（起動時に一度だけ調べる。§E2.4）
     std::string cpu_error;                       // CpuAffinity の指定の問題（あれば）
@@ -604,6 +607,7 @@ void cmd_go(Engine& e, const EvalState& ev, const Game& game, std::istringstream
     const search::EvalRef ref = make_ref(ev);
     auto job = std::make_shared<search::Job>(game, lim, e.opt, ref, e.tt, e.pool.get(), e.hints.get(), false,
                                              [](const std::string& s) { reply(s); });
+    job->set_history_store(&e.hist);
     e.job = job;
     e.driver = std::thread([job] {
         job->run();
@@ -785,6 +789,7 @@ int main() {
         else if (cmd == "usinewgame") {
             eng.stop_job();
             eng.tt.clear();   // 新しい対局：置換表と、ヒントの表を消す（§E5.3、§E5.5）
+            eng.hist.clear(); // SearchKeepHist の持ち越しの表も消す
             eng.hints = std::make_shared<search::HintTable>();
         }
         else if (cmd == "go") {

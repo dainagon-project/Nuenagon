@@ -329,6 +329,40 @@ public:
         std::fill(eval_stack_, eval_stack_ + kMaxPly + 2, kNoEval);
         pv_.assign(kMaxPly * kMaxPly, Move{});
         if (sh_.tt) game_.set_prefetch(&TranspositionTable::prefetch_cb, sh_.tt);
+        load_tables();
+    }
+    ~Worker() { save_tables(); }
+    Worker(const Worker&) = delete;
+    Worker& operator=(const Worker&) = delete;
+
+    // SearchKeepHist：前の探索の表を引き継ぐ。静かな手の履歴だけ、古い情報として割合を掛けて弱める
+    void load_tables() {
+        if (!sh_.opt.search_keep_hist || !sh_.hist_store) return;
+        HistoryStore::Tables t;
+        if (!sh_.hist_store->take(id_, t)) return;
+        if (t.history.size() != history_.size() || t.cont.size() != cont_.size() || t.counter.size() != counter_.size() ||
+            t.corr.size() != corr_.size() || t.caphist.size() != caphist_.size()) {
+            return;
+        }
+        history_ = std::move(t.history);
+        cont_ = std::move(t.cont);
+        counter_ = std::move(t.counter);
+        corr_ = std::move(t.corr);
+        caphist_ = std::move(t.caphist);
+        const int keep = std::clamp(sh_.opt.search_keep_hist_decay, 0, 100);
+        if (keep != 100) {
+            for (int& h : history_) h = h * keep / 100;
+        }
+    }
+    void save_tables() {
+        if (!sh_.opt.search_keep_hist || !sh_.hist_store) return;
+        HistoryStore::Tables t;
+        t.history = std::move(history_);
+        t.cont = std::move(cont_);
+        t.counter = std::move(counter_);
+        t.corr = std::move(corr_);
+        t.caphist = std::move(caphist_);
+        sh_.hist_store->put(id_, std::move(t));
     }
 
     // 反復深化（§E5.1）。rm は根の手（並べ替えられる）。報告する深さごとに on_depth を呼ぶ

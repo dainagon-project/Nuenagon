@@ -88,6 +88,8 @@ struct Options {
     int search_rfp_depth = 3;           // SearchRFPDepth：RFP を使う最大の深さ（7 は長い詰将棋を 13 問に減らす。3 なら 16 問）
     int search_singular_margin = 3;     // SearchSingularMargin：singular の余裕（深さ1あたり、点数。sbeta = TT の値 − 余裕 × 深さ）
     int search_probcut_margin = 200;    // SearchProbCutMargin：ProbCut の余裕（点数。rbeta = β + 余裕）
+    bool search_keep_hist = false;      // SearchKeepHist：履歴・連続履歴・取る手の履歴・補正・カウンター手を、同じ対局の次の探索へ持ち越す（usinewgame で消す）
+    int search_keep_hist_decay = 50;    // SearchKeepHistDecay：持ち越すとき、静かな手の履歴に掛ける割合（百分率。ほかの表はそのまま）
     bool search_tt_keep = false;        // SearchTTKeepDeep：同じ世代で、深い項目を浅い保存（静止探索など）で上書きしない（N8.2）
     bool search_rfp2 = false;           // SearchRFP2：RFP を残り深さ 12 まで、余裕は小さく。詰みを守る条件つき（N8.3）
     bool search_fut2 = false;           // SearchFut2：静かな手の親の futility（残り深さ 12 まで、余裕は深さに比例）
@@ -311,6 +313,39 @@ struct SearchCounters {
 // 直前の探索の統計を 1 行の文字列にしたもの（searchstats の応答）
 std::string last_stats_line();
 
+// SearchKeepHist：探索の履歴の表を、同じ対局のあいだ次の手番の探索へ持ち越す置き場。
+// USI の go のジョブだけが使う（usinewgame で消す）。スレッドの番号ごとに 1 組
+class HistoryStore {
+public:
+    struct Tables {
+        std::vector<int> history;
+        std::vector<int16_t> cont;
+        std::vector<Move> counter;
+        std::vector<int> corr;
+        std::vector<int> caphist;
+    };
+    void clear() {
+        std::lock_guard<std::mutex> lk(mu_);
+        slots_.clear();
+    }
+    // 番号 id の表を取り出す（無ければ false）。取り出した表は置き場から消える
+    bool take(int id, Tables& out) {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = slots_.find(id);
+        if (it == slots_.end()) return false;
+        out = std::move(it->second);
+        slots_.erase(it);
+        return true;
+    }
+    void put(int id, Tables&& t) {
+        std::lock_guard<std::mutex> lk(mu_);
+        slots_[id] = std::move(t);
+    }
+private:
+    std::mutex mu_;
+    std::unordered_map<int, Tables> slots_;
+};
+
 // 1つのジョブ（§E5.2）。局面・制限・設定を持ち、Run で探索する。USI の go はジョブ番号0として扱う。
 class Job {
 public:
@@ -331,6 +366,8 @@ public:
     const std::vector<std::string>& mate_pv() const { return mate_pv_; }  // kMate：詰みの手順（USI）
 
     void set_root_report(RootReport f) { sh_.root_report = std::move(f); }
+    // SearchKeepHist：履歴の表の置き場（null なら持ち越さない）。USI の go のジョブだけに渡す
+    void set_history_store(HistoryStore* s) { sh_.hist_store = s; }
     // 動いているジョブの上限を後から付ける（DJP の promote）。time・nodes は今からの量、depth は最大の深さ
     void extend(long long time_ms, long long nodes, int depth);
 
@@ -348,6 +385,7 @@ public:
         EvalRef ev;
         InfoSink sink;
         RootReport root_report;
+        HistoryStore* hist_store = nullptr;     // SearchKeepHist：履歴の表の置き場
         bool exact_all = false;                 // rank：この段で正確な値を得た手の値を、上限の値で上書きしない
         SearchCounters cnt;                     // 探索の統計（N8.1）
     };
