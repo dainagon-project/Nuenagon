@@ -159,6 +159,11 @@ const SearchFlag kSearchFlags[] = {
     {"SearchLMR2", &search::Options::search_lmr2},
     {"SearchTTKeepDeep", &search::Options::search_tt_keep},
     {"SearchKeepHist", &search::Options::search_keep_hist},
+    {"SearchAlphaRaisedRed", &search::Options::search_alpha_raised_red},
+    {"SearchComboE", &search::Options::search_combo_e},
+    {"SearchNullNearMiss", &search::Options::search_null_near_miss},
+    {"SearchTTProbCut", &search::Options::search_tt_probcut},
+    {"SearchProbCutTTSkip", &search::Options::search_probcut_tt_skip},
 };
 
 // 評価関数の設定（USI オプション §E2.3）と、読み込んだ重み

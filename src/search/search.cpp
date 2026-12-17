@@ -103,6 +103,8 @@ constexpr int kCapUncheckedLo = kCapUnchecked - (1 << 26);
 // SearchStagedGen：点数をまだ求めていない静かな手の印。キラー・カウンター手（1 << 25）のすぐ下で、
 // どの静かな手の点数（履歴 + 連続履歴。1 << 25 より小さい）よりも上
 constexpr int kLazyQuiet = (1 << 25) - 1;
+constexpr int kNullNearMiss = 60;      // SearchNullNearMiss：null move がこの差以内で β に届かなかったら、深さを 1 減らす
+constexpr int kTTProbCutExtra = 100;   // SearchTTProbCut：ProbCut の余裕にさらに足す量（浅い読みの確かめが無い分）
 
 int hist_index(const Move& m) { return m.is_drop ? 81 + m.type : m.from; }
 
@@ -893,6 +895,14 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         }
     }
 
+    // SearchTTProbCut：置換表に、少し浅い深さで β を余裕以上に超える下限があれば、手を読まずに返す（王手を受けていても使う）
+    if (o.search_tt_probcut && !pv_node && !excl && tte.found && depth >= o.search_p_probcut_depth &&
+        tte.bound != kUpper && tte.depth >= depth - o.search_p_probcut_reduce && std::abs(beta) < kMateBound) {
+        const int tv = from_tt(tte.score, ply);
+        const int pbeta = beta + o.search_probcut_margin + kTTProbCutExtra;
+        if (std::abs(tv) < kMateBound && tv >= pbeta) return tv - (pbeta - beta);
+    }
+
     // ヒントの表（§E5.5）
     const std::vector<HintEntry>* hint = sh_.hints ? sh_.hints->find(key) : nullptr;
 
@@ -982,6 +992,8 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
             const int v = negamax(depth - r, beta - 1, beta, ply, false, cut);
             if (sh_.stop.load(std::memory_order_relaxed)) return 0;
             if (v >= beta) return v >= kMateBound ? beta : v;
+        } else if (o.search_null_near_miss && s > beta - kNullNearMiss && std::abs(beta) < kMateBound && depth >= 3) {
+            depth--;  // 手を渡してもわずかにしか届かない＝相手の脅しが小さいので、普通に読む深さを 1 減らす
         }
     }
 
@@ -1028,7 +1040,10 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     // ProbCut（N8）：取る手（SEE ≥ 0）を浅く読んで、β を大きく超えるなら、深く読まずに返す
     if (o.search_probcut && prune_ok && !excl && depth >= o.search_p_probcut_depth && std::abs(beta) < kMateBound) {
         const int rbeta = beta + o.search_probcut_margin;
-        for (int i = 0; i < n; i++) {
+        // SearchProbCutTTSkip：置換表が、十分な深さで rbeta より下の上限（または確定値）を持つなら、ProbCut は試さない
+        const bool pc_skip = o.search_probcut_tt_skip && tte.found && tte.depth >= depth - o.search_p_probcut_reduce + 1 &&
+                             tte.bound != kLower && from_tt(tte.score, ply) < rbeta;
+        for (int i = 0; i < n && !pc_skip; i++) {
             const Move m = moves[i];
             if (!is_capture(game_.board, m) || see(m) < 0) continue;
             game_.push(m);
@@ -1148,6 +1163,8 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         int nd = depth - 1;
         if (o.search_check_ext && gives_check) nd++;                        // 王手の延長（SearchCheckExt）
         if (extension != 0 && same_move(m, tt_move)) nd += extension;      // singular の延長（置換表の手だけ）
+        // SearchAlphaRaisedRed：この節点で α が上がった後の手は、中くらいの深さの節点では 1 手浅く読む（詰みの値では行わない）
+        if (o.search_alpha_raised_red && alpha > alpha0 && legal > 1 && depth >= 3 && depth <= 12 && std::abs(alpha) < kMateBound) nd--;
 
         int s;
         if (legal == 1) {
@@ -1484,6 +1501,13 @@ Job::Job(const Game& root, const Limits& lim, const Options& opt, const EvalRef&
         sh_.opt.search_iir = true;
         sh_.opt.search_singular = true;
         sh_.opt.search_probcut = true;
+    }
+    // SearchComboE：単独では決まらなかった4つ（AlphaRaisedRed・NullNearMiss・TTProbCut・ProbCutTTSkip）をまとめて入れる
+    if (opt.search_combo_e) {
+        sh_.opt.search_alpha_raised_red = true;
+        sh_.opt.search_null_near_miss = true;
+        sh_.opt.search_tt_probcut = true;
+        sh_.opt.search_probcut_tt_skip = true;
     }
     sh_.lmr = build_lmr(opt.search_p_lmr_base, opt.search_p_lmr_div);
     sh_.ev = ev;

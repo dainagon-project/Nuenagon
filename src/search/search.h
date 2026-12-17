@@ -90,6 +90,11 @@ struct Options {
     int search_probcut_margin = 200;    // SearchProbCutMargin：ProbCut の余裕（点数。rbeta = β + 余裕）
     bool search_keep_hist = false;      // SearchKeepHist：履歴・連続履歴・取る手の履歴・補正・カウンター手を、同じ対局の次の探索へ持ち越す（usinewgame で消す）
     int search_keep_hist_decay = 50;    // SearchKeepHistDecay：持ち越すとき、静かな手の履歴に掛ける割合（百分率。ほかの表はそのまま）
+    bool search_alpha_raised_red = false; // SearchAlphaRaisedRed：α が上がった後の手を、中くらいの深さの節点では 1 手浅く読む
+    bool search_combo_e = false;          // SearchComboE：AlphaRaisedRed・NullNearMiss・TTProbCut・ProbCutTTSkip をまとめて入れる
+    bool search_null_near_miss = false;  // SearchNullNearMiss：null move がわずかに β に届かなかったら、深さを 1 減らす
+    bool search_tt_probcut = false;      // SearchTTProbCut：置換表の下限だけで ProbCut する（手を読まない）
+    bool search_probcut_tt_skip = false; // SearchProbCutTTSkip：置換表の値が rbeta より下なら ProbCut を試さない
     bool search_tt_keep = false;        // SearchTTKeepDeep：同じ世代で、深い項目を浅い保存（静止探索など）で上書きしない（N8.2）
     bool search_rfp2 = false;           // SearchRFP2：RFP を残り深さ 12 まで、余裕は小さく。詰みを守る条件つき（N8.3）
     bool search_fut2 = false;           // SearchFut2：静かな手の親の futility（残り深さ 12 まで、余裕は深さに比例）
