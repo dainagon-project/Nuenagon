@@ -92,6 +92,16 @@ struct Options {
     int search_keep_hist_decay = 50;    // SearchKeepHistDecay：持ち越すとき、静かな手の履歴に掛ける割合（百分率。ほかの表はそのまま）
     bool search_alpha_raised_red = false; // SearchAlphaRaisedRed：α が上がった後の手を、中くらいの深さの節点では 1 手浅く読む
     bool search_combo_e = false;          // SearchComboE：AlphaRaisedRed・NullNearMiss・TTProbCut・ProbCutTTSkip をまとめて入れる
+    bool search_node_type_fix = false;  // SearchNodeTypeFix：カット・オールの印を正しく渡す（PV でない節点の最初の子は親の反対、根の後ろの手の子はカット）
+    bool search_lmr_node_type = false;  // SearchLMRNodeType：LMR をカット節点で 1 段、オール節点で深さに応じた割合だけ増やす
+    bool search_iir_no_all = false;     // SearchIIRNoAll：オール節点では IIR をしない
+    bool search_null_cut_only = false;  // SearchNullCutOnly：null move をカット節点だけで試す
+    bool search_tt_node_type = false;   // SearchTTNodeType：置換表の打ち切りを値の向きと節点の種類に合わせる
+    bool search_was_pv = false;         // SearchWasPV：「PV だった」印を置換表のすべての項目に書いて受け継ぎ、LMR・singular・RFP に使う
+    bool search_singular_rate = false;  // SearchSingularRate：singular の余裕を、延長の割合を見て自分で合わせる（目標 4 分の 1）
+    bool search_singular_cut = false;   // SearchSingularCut：multi-cut を除いた探索の値で判定し、カット節点では置換表の手を 2 手浅く
+    bool search_improve_check = false;  // SearchImproveCheck：王手をはさんでも「改善しているか」の比較を続ける
+    bool search_qtt = false;            // SearchQTT：静止探索で置換表の手を最初に読み、置換表の値で立ち止まりの値を確かめ、最善手も残す
     bool search_null_near_miss = false;  // SearchNullNearMiss：null move がわずかに β に届かなかったら、深さを 1 減らす
     bool search_tt_probcut = false;      // SearchTTProbCut：置換表の下限だけで ProbCut する（手を読まない）
     bool search_probcut_tt_skip = false; // SearchProbCutTTSkip：置換表の値が rbeta より下なら ProbCut を試さない

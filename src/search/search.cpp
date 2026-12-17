@@ -436,6 +436,9 @@ public:
     std::vector<int> caphist_;       // 取る手の履歴 [手番][攻め駒][取られる駒]（SearchCapHist）
     Move killers_[kMaxPly][2];
     int cur_key_[kMaxPly + 2];       // ply に至った手の鍵（null は -1）。連続履歴に使う
+    int sing_rate_ = 0;               // SearchSingularRate：最近の singular の確かめで延長した割合（1024 倍、指数移動平均）
+    int sing_scale_ = 16;             // SearchSingularRate：余裕の倍率（16 で 1 倍）
+    bool ttpv_[kMaxPly + 2] = {true}; // SearchWasPV：この ply の節点が PV か、置換表に PV だったと記録されているか（根＝0 は PV）
     int eval_stack_[kMaxPly + 2];    // ply の静的評価（王手を受けているときは kNoEval）。改善の判定に使う
     std::vector<Move> pv_;           // 三角の読み筋 [ply][i]
     int pv_len_[kMaxPly];
@@ -763,11 +766,20 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
     // 置換表（静止探索の結果も深さ0として保存する。N4.1）
     const uint64_t qkey = game_.board.zobrist_key;
     const int qalpha0 = alpha;
+    const bool qtt = sh_.opt.search_qtt;
+    Move qtt_move{};
+    bool has_qtt = false, qtt_found = false;
+    int qtt_score = 0, qtt_bound = kExact;
     {
         TTEntry te;
         if (sh_.tt->probe(qkey, te)) {
             const int s = from_tt(te.score, ply);
             if (te.bound == kExact || (te.bound == kLower && s >= beta) || (te.bound == kUpper && s <= alpha)) return s;
+            // SearchQTT：置換表の手を最初に読み、置換表の値で立ち止まりの値を確かめる
+            qtt_found = true;
+            qtt_score = s;
+            qtt_bound = te.bound;
+            if (qtt && te.has_move) { qtt_move = te.move; has_qtt = true; }
         }
     }
 
@@ -777,7 +789,10 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
     int* score = mb.score;
     int n = 0;
     if (!in_check) {
-        const int stand = evaluate();
+        int stand = evaluate();
+        // SearchQTT：置換表の値が、立ち止まりの値より確かな向きを示していれば、そちらを使う
+        if (qtt && qtt_found && std::abs(qtt_score) < kMateBound &&
+            ((qtt_bound == kLower && qtt_score > stand) || (qtt_bound == kUpper && qtt_score < stand))) stand = qtt_score;
         if (stand >= beta) return stand;
         if (stand > alpha) alpha = stand;
         best = stand;
@@ -824,7 +839,9 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
         best = -kInf;
     }
 
-    for (int i = 0; i < n; i++) score[i] = order_score(moves[i], Move{}, false, ply, nullptr);
+    for (int i = 0; i < n; i++) score[i] = order_score(moves[i], qtt_move, has_qtt, ply, nullptr);
+    Move qbest{};
+    bool has_qbest = false;
     for (int i = 0; i < n; i++) {
         const int bi = next_best(moves, score, i, n, ply);
         std::swap(moves[i], moves[bi]);
@@ -844,12 +861,13 @@ int Worker::qsearch(int alpha, int beta, int ply, int qd) {
             best = s;
             if (s > alpha) {
                 alpha = s;
+                if (qtt) { qbest = moves[i]; has_qbest = true; }
                 if (alpha >= beta) break;
             }
         }
     }
     count(SearchCounters::kTTStore);
-    sh_.tt->store(qkey, 0, to_tt(best, ply), best >= beta ? kLower : (best > qalpha0 ? kExact : kUpper), Move{}, false);
+    sh_.tt->store(qkey, 0, to_tt(best, ply), best >= beta ? kLower : (best > qalpha0 ? kExact : kUpper), qbest, has_qbest);
     return best;
 }
 
@@ -888,7 +906,14 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         tt_move = tte.move;
         if (!excl && !pv_node && tte.depth >= depth) {
             const int s = from_tt(tte.score, ply);
-            if (tte.bound == kExact || (tte.bound == kLower && s >= beta) || (tte.bound == kUpper && s <= alpha)) {
+            // SearchTTNodeType：下限（β 以上）の項目は、置換表の深さが今より深いときだけ使う。浅い節点では、
+            // 下限はカット節点、上限はオール節点でだけ打ち切る（印と向きが食い違う項目は信用しない）
+            bool tt_ok = true;
+            if (o.search_tt_node_type && tte.bound != kExact) {
+                if (tte.bound == kLower && tte.depth == depth) tt_ok = false;
+                if (depth <= 4 && (tte.bound == kLower) != cut) tt_ok = false;
+            }
+            if (tt_ok && (tte.bound == kExact || (tte.bound == kLower && s >= beta) || (tte.bound == kUpper && s <= alpha))) {
                 count(SearchCounters::kTTCut);
                 return s;
             }
@@ -913,13 +938,23 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     const int static_eval = (ci >= 0) ? std::clamp(raw_eval + std::clamp(corr_[ci] / 256, -300, 300), -kMateCp, kMateCp)
                                       : raw_eval;
     eval_stack_[ply] = static_eval;
-    const bool improving = o.search_improving && !in_check && ply >= 2 && eval_stack_[ply - 2] != kNoEval &&
-                           static_eval > eval_stack_[ply - 2];
+    // SearchImproveCheck：2 手前が王手を受けた節点（評価なし）なら 4 手前と比べる。どちらも無ければ「改善している」と見る
+    int prev_eval2 = ply >= 2 ? eval_stack_[ply - 2] : kNoEval;
+    bool improve_unknown = false;
+    if (o.search_improve_check && !in_check && prev_eval2 == kNoEval) {
+        if (ply >= 4 && eval_stack_[ply - 4] != kNoEval) prev_eval2 = eval_stack_[ply - 4];
+        else improve_unknown = true;
+    }
+    const bool improving = o.search_improving && !in_check && (improve_unknown || (prev_eval2 != kNoEval && static_eval > prev_eval2));
     // SearchCoreC：RFP と futility の余裕にだけ使う「評価が2手前より上がっている」（LMR・LMP の improving とは別）
     const bool core_c = o.search_core_c;
-    const bool imp_c = core_c && !in_check && ply >= 2 && eval_stack_[ply - 2] != kNoEval && static_eval > eval_stack_[ply - 2];
+    const bool imp_c = core_c && !in_check && (improve_unknown || (prev_eval2 != kNoEval && static_eval > prev_eval2));
     const int rfp_depth = core_c ? std::max(o.search_rfp_depth, 7) : o.search_rfp_depth;
     const int fut_depth = core_c ? std::max(o.search_p_fut_depth, 7) : o.search_p_fut_depth;
+    // SearchWasPV：PV 節点か、置換表に PV だったと記録された節点。PV の近くを守り、それ以外を大胆に減らす目安
+    const bool ttpv = pv_node || (o.search_was_pv && tte_pv(tte));
+    const bool wpv = o.search_was_pv && ttpv && !pv_node;  // PV 節点ではないが、PV だった節点
+    ttpv_[ply] = ttpv;
     const bool prune_ok = !pv_node && !in_check;  // 枝刈りをしてよい節点（PV でなく、王手を受けていない）
     // 相手の玉が囲まれている節点（SearchKingDanger）：減らす・刈るのは危ない
     const bool danger = o.search_king_danger && !in_check && king_boxed();
@@ -962,20 +997,20 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                                       (!cm.is_drop && near_line(cm.from, opk % 9, opk / 9)));
         }
         if (rfp2_ok(check_cand, tmp, nn, mm, beta)) {
-            if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt((static_eval + beta) / 2, ply), kLower, Move{}, false);
+            if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt((static_eval + beta) / 2, ply), kLower, Move{}, false, o.search_was_pv && ttpv);
             return (static_eval + beta) / 2;
         }
     }
 
     // reverse futility（RFP）：評価が β を大きく超えているなら、浅い探索を省いてそのまま返す
-    if (o.search_rfp && prune_ok && depth <= rfp_depth && std::abs(beta) < kMateBound && !(o.search_rfp_guard && king_boxed()) &&
+    if (o.search_rfp && prune_ok && !wpv && depth <= rfp_depth && std::abs(beta) < kMateBound && !(o.search_rfp_guard && king_boxed()) &&
         static_eval - o.search_rfp_margin * depth + ((core_c ? imp_c : improving) ? o.search_p_rfp_improving : 0) >= beta) {
-        if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt(static_eval, ply), kLower, Move{}, false);
+        if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt(static_eval, ply), kLower, Move{}, false, o.search_was_pv && ttpv);
         return static_eval;
     }
 
     // null move pruning（§E5.1）。削減量は N4.1 の 2 + depth/4、または深さと評価値の差で決める（§E11）
-    if (prune_ok && allow_null && depth >= o.search_p_nmp_depth && static_eval >= beta && has_non_pawn_material()) {
+    if (prune_ok && allow_null && (!o.search_null_cut_only || cut) && depth >= o.search_p_nmp_depth && static_eval >= beta && has_non_pawn_material()) {
         const int r = o.search_null_dynamic ? o.search_p_nmp_dyn_base + depth / o.search_p_nmp_dyn_div + std::min(o.search_p_nmp_dyn_cap, (static_eval - beta) / o.search_p_nmp_dyn_scale)
                                             : o.search_p_nmp_base + depth / o.search_p_nmp_div;
         count(SearchCounters::kNMP);
@@ -986,7 +1021,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         if (sh_.stop.load(std::memory_order_relaxed)) return 0;
         if (s >= beta) {
             count(SearchCounters::kNMPCut);
-            if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt(s, ply), kLower, Move{}, false);
+            if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt(s, ply), kLower, Move{}, false, o.search_was_pv && ttpv);
             if (!(o.search_null_dynamic && depth >= o.search_p_nmp_verify_depth)) return s >= kMateBound ? beta : s;
             // 深いところでは、手を渡さずに確かめる（検証探索）。確かめられなければ普通に読む
             const int v = negamax(depth - r, beta - 1, beta, ply, false, cut);
@@ -998,20 +1033,35 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     }
 
     // 内部の反復深化（IIR）：置換表に手が無ければ、手の順番の見当が付かないので1手浅く読む
-    if (o.search_iir && !in_check && !has_tt && depth >= o.search_p_iir_depth) depth--;
+    // SearchIIRNoAll：オール節点（PV でもカットでもない節点）では、置換表の手が無くても浅くしない
+    if (o.search_iir && !in_check && !has_tt && depth >= o.search_p_iir_depth && !(o.search_iir_no_all && !pv_node && !cut)) depth--;
 
     // singular extension（N8）：置換表の手が、他の手より明らかに良いかを、その手を除いた浅い探索で確かめる。
     // 明らかに良ければ 1 手延長する。他の手も β を超えるなら、β で返す（multi-cut）。手が良くても他も良いなら負の延長。
     int extension = 0;
-    if (o.search_singular && !excl && has_tt && tte.found && depth >= o.search_p_sing_depth && tte.depth >= depth - o.search_p_sing_tt_depth && tte.bound != kUpper) {
+    if (o.search_singular && !excl && has_tt && tte.found && depth >= o.search_p_sing_depth + (wpv ? 1 : 0) && tte.depth >= depth - o.search_p_sing_tt_depth && tte.bound != kUpper) {
         const int tv = from_tt(tte.score, ply);
         if (std::abs(tv) < kMateBound) {
-            const int sbeta = tv - o.search_singular_margin * depth;
+            // SearchWasPV：PV だった節点では、他の手との差をより大きく求める
+            int margin = wpv ? o.search_singular_margin * depth * 3 / 2 : o.search_singular_margin * depth;
+            // SearchSingularRate：延長がごく一部の手にだけ起きるよう、最近の延長の割合を見て余裕を自分で広げ・狭める
+            if (o.search_singular_rate) margin = margin * sing_scale_ / 16;
+            const int sbeta = tv - margin;
             const int v = negamax((depth - 1) / 2, sbeta - 1, sbeta, ply, false, cut, &tt_move);
             if (sh_.stop.load(std::memory_order_relaxed)) return 0;
             if (v < sbeta) extension = (o.search_singular_double && v < sbeta - depth) ? 2 : 1;
+            else if (o.search_singular_cut) {
+                // SearchSingularCut：置換表の手を除いても β を超えるなら、他の手でも切れる（multi-cut）。
+                // そうでなく、置換表の値が β 以上かカット節点なら、置換表の手を 2 手浅く読む
+                if (v >= beta && std::abs(v) < kMateBound) return v;
+                if (tv >= beta || cut) extension = -2;
+            }
             else if (sbeta >= beta) return sbeta;
             else if (tv >= beta) extension = -1;
+            if (o.search_singular_rate) {
+                sing_rate_ += ((extension > 0 ? 1024 : 0) - sing_rate_) / 64;
+                sing_scale_ = sing_rate_ > 256 ? std::min(sing_scale_ + 1, 128) : std::max(sing_scale_ - 1, 16);
+            }
         }
     }
 
@@ -1057,7 +1107,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
             game_.pop();
             if (sh_.stop.load(std::memory_order_relaxed)) return 0;
             if (v >= rbeta) {
-                if (o.search_store_cut && !excl) sh_.tt->store(key, depth - o.search_p_probcut_reduce + 1, to_tt(v, ply), kLower, Move{}, false);
+                if (o.search_store_cut && !excl) sh_.tt->store(key, depth - o.search_p_probcut_reduce + 1, to_tt(v, ply), kLower, Move{}, false, o.search_was_pv && ttpv);
                 return v;
             }
         }
@@ -1168,10 +1218,20 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
 
         int s;
         if (legal == 1) {
-            s = -negamax(nd, -beta, -alpha, ply + 1, true, false);
+            // SearchNodeTypeFix：PV でない節点の最初の手の子は、親の反対の種類（カットの子はオール、オールの子はカット）
+            s = -negamax(nd, -beta, -alpha, ply + 1, true, o.search_node_type_fix && !pv_node ? !cut : false);
         }
         else {
             // LMR（§E5.1）：後ろの静かな手は浅く読む。王手・王手を受けている局面・ヒントの確率が高い手は減らさない（§E5.5）
+            // SearchLMRNodeType：節点の種類で減らす量を変える。カット節点は 1 段多く、オール節点は深いほど割合で多く
+            auto node_type_red = [&](int r) {
+                if (pv_node || r <= 0) return r;
+                // SearchWasPV：PV だった節点では 1 段控え、そうでない節点では 1 段多く減らす
+                if (o.search_was_pv) r += ttpv ? -1 : 1;
+                if (!o.search_lmr_node_type || r <= 0) return r;
+                if (cut) return r + 1;
+                return r + r * std::min(depth, 16) / 32;
+            };
             int red = 0;
             if (o.search_lmr2) {
                 // N8.3：取る手にも広げる。深さ・手の順番の表を基本に、PV・カット・TT の手（取る手）・履歴・改善で調整
@@ -1192,6 +1252,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                 // SearchLMRCapture：後ろの取る手・成る手（王手でないもの）を、表の半分だけ減らす
                 red = quiet ? lmr_at(depth, legal) - 1 : lmr_at(depth, legal) / 2;
                 if (pv_node) red--;
+                red = node_type_red(red);
                 red = std::clamp(red, 0, std::max(0, nd - 1));
             }
             else if (depth >= 3 && quiet && !in_check && !gives_check && !danger) {
@@ -1217,6 +1278,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                         if (same_move(h.move, m) && h.prob >= o.hint_lmr_threshold) red = 0;
                     }
                 }
+                red = node_type_red(red);
                 red = std::clamp(red, 0, std::max(0, nd - 1));
             }
             if (red > 0) count(SearchCounters::kLMR);
@@ -1264,7 +1326,9 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     const int bound = best >= beta ? kLower : (best > alpha0 ? kExact : kUpper);
     if (!excl) {
         count(SearchCounters::kTTStore);
-        sh_.tt->store(key, depth, to_tt(best, ply), bound, best_move, true, pv_node);
+        // SearchWasPV：α 以下で終わった節点は、親が PV だった節点なら印を受け継ぐ
+        const bool store_pv = pv_node || (o.search_was_pv && (ttpv || (bound == kUpper && ply > 0 && ttpv_[ply - 1])));
+        sh_.tt->store(key, depth, to_tt(best, ply), bound, best_move, true, store_pv);
     }
 
     // 静的評価の補正（SearchCorrHist）：探索の結果と、補正の前の静的評価のずれを覚える（確かな値だけ）
@@ -1296,7 +1360,8 @@ int Worker::search_root(int depth, int alpha, int beta, int pv_idx, std::vector<
             s = -negamax(nd, -beta, -alpha, 1, true);
         }
         else {
-            s = -negamax(nd, -alpha - 1, -alpha, 1, true);
+            // SearchNodeTypeFix：根（PV）の2番目以降の手を null window で読む子は、カット節点
+            s = -negamax(nd, -alpha - 1, -alpha, 1, true, sh_.opt.search_node_type_fix);
             if (s > alpha && !sh_.stop.load(std::memory_order_relaxed)) {
                 s = -negamax(nd, -beta, -alpha, 1, true);
             }
