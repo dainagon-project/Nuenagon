@@ -97,6 +97,8 @@ const SearchSpin kSearchSpins[] = {
     {"SearchP_AspMaxDelta", &search::Options::search_p_asp_max, 50, 32000},
     {"SearchP_CorrDepthCap", &search::Options::search_p_corr_depth_cap, 1, 32},
     {"SearchRFP2Guard", &search::Options::search_rfp2_guard, 0, 2},
+    {"SearchYoRFP", &search::Options::search_yo_rfp, 0, 3},
+    {"SearchYoRFPFlags", &search::Options::search_yo_rfp_flags, 0, 7},
     {"SearchFutilityMargin", &search::Options::search_futility_margin, 0, 1000},
     {"SearchSEEMargin", &search::Options::search_see_margin, 0, 500},
     {"SearchRFPDepth", &search::Options::search_rfp_depth, 0, 20},

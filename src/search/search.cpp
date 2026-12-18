@@ -36,6 +36,21 @@ long long now_ms() {
 constexpr int kCheckInterval = 1024;     // 時間・ノード数・検査は、この間隔のノードごとに行う
 constexpr int kHistSize = 89;            // 履歴の添字：盤上の手は from（0..80）、駒打ちは 81 + 駒種
 constexpr int kKeys = 16 * 81;           // 手の鍵の数（駒種（成り込み）×到達マス。連続履歴と、カウンター手で使う）
+// 何面かの補正（SearchYoRFP の 2）：表の並び。玉の位置の表のあとに、形ごとの表を続ける
+constexpr int kCorrKing = 2 * 81 * 81;
+constexpr int kCorrShape = 1 << 14;                       // 形のハッシュで引く表の大きさ（手番ごと）
+constexpr int kCorrPawn = kCorrKing;                      // 歩の形 [手番][形]
+constexpr int kCorrMinor = kCorrPawn + 2 * kCorrShape;    // 小駒の形 [手番][形]
+constexpr int kCorrNP = kCorrMinor + 2 * kCorrShape;      // 歩以外の駒の形 [色][手番][形]
+constexpr int kCorrCont = kCorrNP + 4 * kCorrShape;       // 1手前・2手前の手 [何手前][手番][手の鍵]
+constexpr int kCorrSize = kCorrCont + 2 * 2 * kKeys;
+constexpr int kCorrParts = 7;
+// ビットボードから形のハッシュを作る（盤の側の差分更新は使わない。探索の中で、必要な節点だけで求める）
+inline uint64_t bb_mix(const Bitboard& b, uint64_t salt) {
+    uint64_t x = b.p0 ^ (((uint64_t)b.p1 << 17) | ((uint64_t)b.p1 >> 47)) ^ salt;
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL; x ^= x >> 27; x *= 0x94d049bb133111ebULL; x ^= x >> 31;
+    return x + (uint64_t)b.p1 * 0x9e3779b97f4a7c15ULL;
+}
 constexpr int kHistLimit = 16384;        // 履歴の値の上限（減衰つきの更新。§E11）
 constexpr int kMaxQuiets = 64;           // 減点（履歴の malus）に使う、試した静かな手の数
 constexpr long long kMateProbeNodes = 300000;  // 根の詰み探索に使うノード数の上限
@@ -324,7 +339,7 @@ public:
     Worker(Job::Shared& sh, const Game& root, int id)
         : sh_(sh), game_(root), id_(id), buf_(new MoveBuf[kMaxPly + 1]), history_(2 * kHistSize * 81, 0),
           cont_(kKeys * kKeys, 0), counter_(kKeys, Move{-1, -1, 0, false, false}),
-          corr_(2 * 81 * 81, 0), caphist_(2 * 16 * 81 * 16, 0) {
+          corr_(kCorrSize, 0), caphist_(2 * 16 * 81 * 16, 0) {
         std::memset(killers_, 0, sizeof killers_);
         std::memset(pv_len_, 0, sizeof pv_len_);
         std::fill(cur_key_, cur_key_ + kMaxPly + 2, -1);
@@ -378,6 +393,7 @@ public:
     int cap_index(const Move& m) const;
     void cap_cutoff(int cidx, int depth, const int* tried, int ntried);
     int corr_index() const;
+    void corr_parts(int ply, int* idx) const;   // 何面かの補正の添字（kCorrParts 個。使えない面は -1）
     int qsearch(int alpha, int beta, int ply, int qd);
     int search_root(int depth, int alpha, int beta, int pv_idx, std::vector<RootMove>& rm);
 
@@ -423,6 +439,8 @@ public:
     int id_;
     long long pending_ = 0;          // まだ共有カウンタに足していないノード数
     int seldepth_ = 0;
+    bool mate_mode_ = false;          // SearchYoRFP の 4：この反復は詰みを探す状態
+    int cidx_[kMaxPly + 2][kCorrParts];  // 何面かの補正：この節点の添字
     // 指し手の一覧と、並べ替えの点数の作業領域（ノードの深さごと。確保は作るときだけ）
     struct MoveBuf {
         Move moves[MAX_LEGAL_MOVES];
@@ -573,6 +591,29 @@ int Worker::corr_index() const {
     const int ko = b.king_sq[b.turn], ke = b.king_sq[1 - b.turn];
     if (ko < 0 || ke < 0) return -1;
     return (b.turn * 81 + ko) * 81 + ke;
+}
+
+// 何面かの補正の添字：玉の位置、歩の形、小駒の形、先後それぞれの歩以外の駒の形、1手前と2手前の手
+void Worker::corr_parts(int ply, int* idx) const {
+    const Board& b = game_.board;
+    const Position& ps = b.bit_pos;
+    const int t = b.turn;
+    idx[0] = corr_index();
+    const uint64_t hp = bb_mix(ps.type_bb[PAWN] & ps.color_bb[0], 11) ^ bb_mix(ps.type_bb[PAWN] & ps.color_bb[1], 12);
+    idx[1] = kCorrPawn + t * kCorrShape + (int)(hp & (kCorrShape - 1));
+    uint64_t hm = 0;
+    static constexpr int kMinor[] = {LANCE, KNIGHT, SILVER, GOLD, PROM_PAWN, PROM_LANCE, PROM_KNIGHT, PROM_SILVER};
+    for (int k = 0; k < 8; k++)
+        for (int c = 0; c < 2; c++) hm ^= bb_mix(ps.type_bb[kMinor[k]] & ps.color_bb[c], 100 + k * 2 + c);
+    idx[2] = kCorrMinor + t * kCorrShape + (int)(hm & (kCorrShape - 1));
+    static constexpr int kNP[] = {LANCE, KNIGHT, SILVER, GOLD, BISHOP, ROOK, KING, PROM_PAWN, PROM_LANCE, PROM_KNIGHT, PROM_SILVER, PROM_BISHOP, PROM_ROOK};
+    for (int c = 0; c < 2; c++) {
+        uint64_t h = 0;
+        for (int k = 0; k < 13; k++) h ^= bb_mix(ps.type_bb[kNP[k]] & ps.color_bb[c], 200 + k);
+        idx[3 + c] = kCorrNP + (c * 2 + t) * kCorrShape + (int)(h & (kCorrShape - 1));
+    }
+    idx[5] = (ply >= 1 && cur_key_[ply] >= 0) ? kCorrCont + t * kKeys + cur_key_[ply] : -1;
+    idx[6] = (ply >= 2 && cur_key_[ply - 1] >= 0) ? kCorrCont + 2 * kKeys + t * kKeys + cur_key_[ply - 1] : -1;
 }
 
 int Worker::quiet_score(const Move& m, int ply) const {
@@ -935,8 +976,20 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     // SearchCorrHist のときは、玉の位置ごとに覚えた「探索の結果との ずれ」で補正する
     const int raw_eval = in_check ? kNoEval : evaluate();
     const int ci = (o.search_corr && !in_check) ? corr_index() : -1;
-    const int static_eval = (ci >= 0) ? std::clamp(raw_eval + std::clamp(corr_[ci] / 256, -300, 300), -kMateCp, kMateCp)
-                                      : raw_eval;
+    // SearchYoRFP の 2：玉の位置・形・直前の手の、何面かの補正を重みつきで平均する
+    const bool multi_corr = o.search_yo_rfp > 0 && (o.search_yo_rfp_flags & 2) && ci >= 0;
+    int corr_cp = 0;
+    if (multi_corr) {
+        static constexpr int kW[kCorrParts] = {2, 2, 1, 1, 1, 2, 1};
+        int* ix = cidx_[ply];
+        corr_parts(ply, ix);
+        long long sum = 0; int wsum = 0;
+        for (int k = 0; k < kCorrParts; k++) if (ix[k] >= 0) { sum += (long long)kW[k] * corr_[ix[k]]; wsum += kW[k]; }
+        corr_cp = wsum ? std::clamp((int)(sum / (wsum * 256)), -300, 300) : 0;
+    } else if (ci >= 0) {
+        corr_cp = std::clamp(corr_[ci] / 256, -300, 300);
+    }
+    const int static_eval = (ci >= 0) ? std::clamp(raw_eval + corr_cp, -kMateCp, kMateCp) : raw_eval;
     eval_stack_[ply] = static_eval;
     // SearchImproveCheck：2 手前が王手を受けた節点（評価なし）なら 4 手前と比べる。どちらも無ければ「改善している」と見る
     int prev_eval2 = ply >= 2 ? eval_stack_[ply - 2] : kNoEval;
@@ -1007,6 +1060,30 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         static_eval - o.search_rfp_margin * depth + ((core_c ? imp_c : improving) ? o.search_p_rfp_improving : 0) >= beta) {
         if (o.search_store_cut && !excl) sh_.tt->store(key, depth, to_tt(static_eval, ply), kLower, Move{}, false, o.search_was_pv && ttpv);
         return static_eval;
+    }
+
+    // SearchYoRFP：評価だけの打ち切りを、5つの部品をまとめて使う。
+    //   (1) 余裕は深さに比例し、改善している・相手が悪くなっている・置換表に当たったときは小さく、補正が大きいときは大きく
+    //   (2) PV の印がある局面では使わない。置換表の手が無いか、取る手のときだけ使う
+    //   (3) 返す値は評価そのものでなく、β 寄りの重みつき平均
+    //   (4) 補正は何面か（フラグ 2）。(5) 詰みを探す状態の反復では、浅い所だけ（フラグ 4）
+    if (o.search_yo_rfp > 0 && prune_ok && !ttpv && !excl && !danger && depth >= 1 &&
+        depth <= (mate_mode_ ? 3 : kMaxPly) &&
+        std::abs(beta) < kMateBound && std::abs(static_eval) < kMateBound &&
+        !(has_tt && !is_capture(game_.board, tt_move))) {
+        const int step = 30 + 30 * o.search_yo_rfp;  // 1：60、2：90、3：120
+        int mg = step * depth;
+        if (improving) mg -= step;
+        const int pe = ply >= 1 ? eval_stack_[ply - 1] : kNoEval;
+        if (pe != kNoEval && pe + static_eval > 0) mg -= step / 2;  // 相手が悪くなっている
+        if (!tte.found) mg += step / 2;                              // 置換表に当たらなかった
+        mg += std::abs(corr_cp);                                     // 補正が大きい局面は慎重に
+        mg = std::max(mg, step / 2);
+        if (static_eval - mg >= beta) {
+            const int v = (static_eval + 2 * beta) / 3;
+            if (o.search_store_cut) sh_.tt->store(key, depth, to_tt(v, ply), kLower, Move{}, false, false);
+            return v;
+        }
     }
 
     // null move pruning（§E5.1）。削減量は N4.1 の 2 + depth/4、または深さと評価値の差で決める（§E11）
@@ -1335,7 +1412,18 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     if (ci >= 0 && !excl && std::abs(best) < kMateBound) {
         const int err = std::clamp(best - raw_eval, -1000, 1000);
         const bool useful = bound == kExact || (bound == kLower && err > 0) || (bound == kUpper && err < 0);
-        if (useful) {
+        if (multi_corr) {
+            // 何面かの補正：最善手が取る手のときは学ばない（取る手で決まった値は、形のずれではない）
+            const bool cap_best = best > alpha0 && is_capture(game_.board, best_move);
+            if (useful && !cap_best) {
+                const int w = std::min(depth, o.search_p_corr_depth_cap);
+                for (int k = 0; k < kCorrParts; k++) {
+                    if (cidx_[ply][k] < 0) continue;
+                    int& c = corr_[cidx_[ply][k]];
+                    c += ((err * 256) - c) * w / o.search_corr_rate;
+                }
+            }
+        } else if (useful) {
             int& c = corr_[ci];
             c += ((err * 256) - c) * std::min(depth, o.search_p_corr_depth_cap) / o.search_corr_rate;
         }
@@ -1402,6 +1490,9 @@ void Worker::iterate(std::vector<RootMove>& rm, int max_depth, const F* on_depth
         if (on_depth == nullptr && id_ % 2 == 1 && depth % 2 == 0 && depth > 2) continue;
 
         seldepth_ = 0;
+        // SearchYoRFP の 4：前の反復の根の値が大きければ、この反復は詰みを探す状態にする（境目は浅い反復ほど高い）
+        mate_mode_ = sh_.opt.search_yo_rfp > 0 && (sh_.opt.search_yo_rfp_flags & 4) && depth > 1 &&
+                     std::abs(rm[0].score) >= std::max(1500, 4000 - 150 * depth);
         bool aborted_now = false;
         int pv = 0;
         int repass = 0;  // exact_all：同じ位置を読み直した回数（この段の中で数える）
