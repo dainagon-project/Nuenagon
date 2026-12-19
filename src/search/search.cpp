@@ -1883,10 +1883,12 @@ void Job::run() {
     if (!null_root_ && !lim_.ponder && lim_.root_mate_probe && (sh_.ev.net || sh_.ev.hk)) {
         DfpnSearcher mate(&searching_, kMateProbeTableSize);  // 表はこの探索専用（共有の変数は使わない）
         mate.set_max_nodes(kMateProbeNodes);
-        // 詰み探索は持ち時間の1割まで（締め切りが無い探索では 200ms まで）。決定的モードでは時間で止めない（§E5.9）
-        if (!sh_.opt.deterministic) {
+        // 詰み探索は持ち時間の1割まで（締め切りが無い探索では 200ms まで）。決定的モードでは時間で止めない（§E5.9）。
+        // ただし持ち時間のある探索では、決定的モードでも締め切りを守る（本体の探索も時間で止まるので、
+        // 再現性は元から無い。締め切りを渡さないと、詰み探索が上限のノード数まで数秒使い、切れ負けする）
+        const long long dl = sh_.deadline_ms.load();
+        if (!sh_.opt.deterministic || dl > 0) {
             const long long now = now_ms();
-            const long long dl = sh_.deadline_ms.load();
             mate.set_deadline_ms(now + (dl > 0 ? std::max<long long>(1, (dl - now) / 10) : kMateProbeMsNoLimit));
         }
         if (mate.search_mate(game.board)) {
