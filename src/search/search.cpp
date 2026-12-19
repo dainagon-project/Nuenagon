@@ -1252,6 +1252,19 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
             }
             return real_check == 1;
         };
+        // SearchDeepMC2：深い所（残り深さ 4 以上）の手の数の枝刈り。後ろの静かな手が α を上げる割合は、
+        //   残り深さによらず手の順番でほぼ決まる（測定：8〜15 手目で約 500 手に 1 手、16 手目以降は数千手に 1 手）。
+        //   1：4 手目（改善していれば 8 手目）から刈る　2：刈り始める位置を深さとともに前に寄せる（16 - 深さ、3 手目まで）
+        //   3：2 に加えて、カット節点ではその半分から刈る。PV だった節点と本当の王手は刈らない
+        // SearchDeepMCCorr：補正の大きさ |補正| に応じて、刈り始める手の位置を (1 + |補正|/64) 倍に遅らせる
+        //   （補正が大きい＝評価が当てにならない局面ほど、後ろの手も読む）
+        if (o.search_deep_mc2 > 0 && prune_ok && !wpv && legal > 0 && best > -kMateBound && !danger && quiet && depth >= 4) {
+            int lim = o.search_deep_mc2 == 1 ? 4 : std::max(3, 16 - depth);
+            if (improving) lim *= 2;
+            if (o.search_deep_mc2 >= 3 && cut) lim = std::max(2, lim / 2);
+            if (o.search_deep_mc_corr) lim = lim * (64 + std::abs(corr_cp)) / 64;
+            if (legal >= lim && !keep()) continue;
+        }
         // SearchCoreC：futility を残り深さ 7 まで広げる。広げた深さ（4〜7）では本当の王手は刈らず、改善していれば余裕を足す
         if (core_c && prune_ok && legal > 0 && best > -kMateBound && !danger && quiet) {
             if (depth > o.search_p_fut_depth && depth <= fut_depth && static_eval + o.search_futility_margin * depth + (imp_c ? o.search_futility_margin / 2 : 0) <= alpha && !keep()) continue;

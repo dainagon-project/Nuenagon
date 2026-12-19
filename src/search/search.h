@@ -103,6 +103,8 @@ struct Options {
     bool search_improve_check = true;   // SearchImproveCheck：王手をはさんでも「改善しているか」の比較を続ける
     bool search_qtt = true;             // SearchQTT：静止探索で置換表の手を最初に読み、置換表の値で立ち止まりの値を確かめ、最善手も残す
     bool search_null_near_miss = false;  // SearchNullNearMiss：null move がわずかに β に届かなかったら、深さを 1 減らす
+    int search_deep_mc2 = 0;            // SearchDeepMC2：深い所の手の数の枝刈り（0 オフ、1〜3）
+    bool search_deep_mc_corr = false;   // SearchDeepMCCorr：手の数の刈りを、補正が大きい局面ほど遅くから始める
     int search_yo_rfp = 1;              // SearchYoRFP：5つをまとめた評価だけの打ち切り（0 オフ、1〜3 は深さ1あたりの余裕 60/90/120）
     int search_yo_rfp_flags = 6;        // SearchYoRFPFlags：2 何面かの補正、4 詰みを探す状態（SearchYoRFP が 0 なら何もしない）
     bool search_tt_probcut = false;      // SearchTTProbCut：置換表の下限だけで ProbCut する（手を読まない）
