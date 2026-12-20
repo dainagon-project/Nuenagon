@@ -140,6 +140,7 @@ const SearchFlag kSearchFlags[] = {
     {"SearchCapHist", &search::Options::search_cap_hist},
     {"SearchCapHistSq", &search::Options::search_cap_hist_sq},
     {"SearchDeepMCCorr", &search::Options::search_deep_mc_corr},
+    {"SearchPVPrune", &search::Options::search_pv_prune},
     {"SearchCorrHist", &search::Options::search_corr},
     {"SearchCheckExt", &search::Options::search_check_ext},
     {"SearchKingDanger", &search::Options::search_king_danger},

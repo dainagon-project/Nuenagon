@@ -1193,6 +1193,9 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     const bool tt_capture = has_tt && is_capture(game_.board, tt_move);  // 置換表の手が取る手か（LMR2）
     for (int i = 0; i < n; i++) score[i] = order_score(moves[i], tt_move, has_tt, ply, hint);
 
+    // SearchPVPrune：手の中の枝刈り（futility・手の数・SEE など）を、根を除く PV 節点でも使う。
+    // PV 節点で全部の手を読むと、その一つ一つが深い null window の探索になり、木の上の方が太る
+    const bool prune_mv = prune_ok || (o.search_pv_prune && pv_node && ply > 0 && !in_check);
     const int alpha0 = alpha;
     int best = -kInf;
     Move best_move{};
@@ -1224,7 +1227,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         const bool quiet = !capture && !m.is_promote;
 
         // 枝刈り（PV でなく王手を受けていない局面で、最初の合法手の後。最善が詰まされる値のときは読む）
-        if (prune_ok && legal > 0 && best > -kMateBound && !danger) {
+        if (prune_mv && legal > 0 && best > -kMateBound && !danger) {
             if (quiet && depth <= o.search_p_fut_depth && static_eval + o.search_futility_margin * depth <= alpha) continue;  // futility（N4.1）
             if (quiet && !o.search_lmp && depth <= o.search_p_fut_depth && legal >= o.search_p_mc_base + o.search_p_mc_scale * depth * depth) continue;  // 手の数（N4.1）
         }
@@ -1266,10 +1269,10 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
             if (legal >= lim && !keep()) continue;
         }
         // SearchCoreC：futility を残り深さ 7 まで広げる。広げた深さ（4〜7）では本当の王手は刈らず、改善していれば余裕を足す
-        if (core_c && prune_ok && legal > 0 && best > -kMateBound && !danger && quiet) {
+        if (core_c && prune_mv && legal > 0 && best > -kMateBound && !danger && quiet) {
             if (depth > o.search_p_fut_depth && depth <= fut_depth && static_eval + o.search_futility_margin * depth + (imp_c ? o.search_futility_margin / 2 : 0) <= alpha && !keep()) continue;
         }
-        if (prune_ok && legal > 0 && best > -kMateBound && (o.search_exact_check_guard || !maybe_check) && !danger) {
+        if (prune_mv && legal > 0 && best > -kMateBound && (o.search_exact_check_guard || !maybe_check) && !danger) {
             if (quiet && o.search_fut2 && depth <= o.search_p_fut2_depth &&
                 static_eval + o.search_p_fut2_base + o.search_p_fut2_slope * depth + std::clamp(quiet_score(m, ply) / 4096, -o.search_p_fut2_clamp, o.search_p_fut2_clamp) <= alpha && !keep()) continue;  // N8.3：親の futility
             if (quiet && o.search_hist_prune && depth <= o.search_p_histprune_depth && cont_sum(ply, piece_key(m)) < -o.search_hist_prune_margin * depth && !keep()) continue;
