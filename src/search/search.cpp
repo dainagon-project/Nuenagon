@@ -961,6 +961,10 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         }
     }
 
+    // SearchTTRelabel：親から渡されたカット・オールの印を、置換表の向きで直す。前に β 以上だった（下限）ならカット、
+    // α 以下だった（上限）ならオールとして扱う。オール印の節点の失敗の多くは置換表の手で切れているので、その節点を最初からカットと見る
+    if (o.search_tt_relabel && !pv_node && !excl && tte.found && tte.bound != kExact) cut = (tte.bound == kLower);
+
     // SearchTTProbCut：置換表に、少し浅い深さで β を余裕以上に超える下限があれば、手を読まずに返す（王手を受けていても使う）
     if (o.search_tt_probcut && !pv_node && !excl && tte.found && depth >= o.search_p_probcut_depth &&
         tte.bound != kUpper && tte.depth >= depth - o.search_p_probcut_reduce && std::abs(beta) < kMateBound) {

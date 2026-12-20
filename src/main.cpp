@@ -171,6 +171,7 @@ const SearchFlag kSearchFlags[] = {
     {"SearchIIRNoAll", &search::Options::search_iir_no_all},
     {"SearchNullCutOnly", &search::Options::search_null_cut_only},
     {"SearchTTNodeType", &search::Options::search_tt_node_type},
+    {"SearchTTRelabel", &search::Options::search_tt_relabel},
     {"SearchWasPV", &search::Options::search_was_pv},
     {"SearchSingularRate", &search::Options::search_singular_rate},
     {"SearchSingularCut", &search::Options::search_singular_cut},

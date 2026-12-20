@@ -96,6 +96,7 @@ struct Options {
     bool search_lmr_node_type = true;   // SearchLMRNodeType：LMR をカット節点で 1 段、オール節点で深さに応じた割合だけ増やす
     bool search_iir_no_all = true;      // SearchIIRNoAll：オール節点では IIR をしない
     bool search_null_cut_only = true;   // SearchNullCutOnly：null move をカット節点だけで試す
+    bool search_tt_relabel = false;     // SearchTTRelabel：カット・オールの印を置換表の向きで直す
     bool search_tt_node_type = true;    // SearchTTNodeType：置換表の打ち切りを値の向きと節点の種類に合わせる
     bool search_was_pv = true;          // SearchWasPV：「PV だった」印を置換表のすべての項目に書いて受け継ぎ、LMR・singular・RFP に使う
     bool search_singular_rate = true;   // SearchSingularRate：singular の余裕を、延長の割合を見て自分で合わせる（目標 4 分の 1）
