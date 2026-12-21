@@ -120,6 +120,7 @@ constexpr int kCapUncheckedLo = kCapUnchecked - (1 << 26);
 constexpr int kLazyQuiet = (1 << 25) - 1;
 constexpr int kNullNearMiss = 60;      // SearchNullNearMiss：null move がこの差以内で β に届かなかったら、深さを 1 減らす
 constexpr int kTTProbCutExtra = 100;   // SearchTTProbCut：ProbCut の余裕にさらに足す量（浅い読みの確かめが無い分）
+constexpr int kYoRFPCapGap = 500;    // SearchYoRFP：β が評価値の上限（kMateCp）からこの幅以内なら使わない（勝ち負けが決まった局面）
 
 int hist_index(const Move& m) { return m.is_drop ? 81 + m.type : m.from; }
 
@@ -1071,9 +1072,11 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
     //   (2) PV の印がある局面では使わない。置換表の手が無いか、取る手のときだけ使う
     //   (3) 返す値は評価そのものでなく、β 寄りの重みつき平均
     //   (4) 補正は何面か（フラグ 2）。(5) 詰みを探す状態の反復では、浅い所だけ（フラグ 4）
+    //   β が評価値の上限の近く（勝ち負けが決まった局面）では使わない。β 寄りの値が上限に張りつき、
+    //   DJP の probe（しきい値＝最善の値−余裕）の判定がずれるため
     if (o.search_yo_rfp > 0 && prune_ok && !ttpv && !excl && !danger && depth >= 1 &&
         depth <= (mate_mode_ ? 3 : kMaxPly) &&
-        std::abs(beta) < kMateBound && std::abs(static_eval) < kMateBound &&
+        std::abs(beta) < kMateCp - kYoRFPCapGap && std::abs(static_eval) < kMateBound &&
         !(has_tt && !is_capture(game_.board, tt_move))) {
         const int step = 30 + 30 * o.search_yo_rfp;  // 1：60、2：90、3：120
         int mg = step * depth;
