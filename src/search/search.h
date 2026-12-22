@@ -107,6 +107,7 @@ struct Options {
     bool search_null_near_miss = false;  // SearchNullNearMiss：null move がわずかに β に届かなかったら、深さを 1 減らす
     bool search_pv_prune = true;        // SearchPVPrune：手の中の枝刈りを、根を除く PV 節点でも使う
     int search_deep_mc2 = 1;            // SearchDeepMC2：深い所の手の数の枝刈り（0 オフ、1〜3）
+    bool search_time_mgr = false;        // SearchTimeMgr：根の最善手が変わる・評価が下がると思考を伸ばし、安定していれば早く止める（目安と上限の2段）
     bool search_deep_mc_corr = true;    // SearchDeepMCCorr：手の数の刈りを、補正が大きい局面ほど遅くから始める
     int search_yo_rfp = 1;              // SearchYoRFP：5つをまとめた評価だけの打ち切り（0 オフ、1〜3 は深さ1あたりの余裕 60/90/120）
     int search_yo_rfp_flags = 6;        // SearchYoRFPFlags：2 何面かの補正、4 詰みを探す状態（SearchYoRFP が 0 なら何もしない）
@@ -410,9 +411,13 @@ public:
         HistoryStore* hist_store = nullptr;     // SearchKeepHist：履歴の表の置き場
         bool exact_all = false;                 // rank：この段で正確な値を得た手の値を、上限の値で上書きしない
         SearchCounters cnt;                     // 探索の統計（N8.1）
+        std::atomic<long long> tm_soft{0};      // SearchTimeMgr：目安の思考時間（ms）。0 は使わない
+        std::atomic<long long> tm_start{0};     // SearchTimeMgr：時間を計り始めた時刻
     };
 private:
-    long long budget_ms() const;   // 今の制限から思考時間（ms）を求める。制限なしは -1（§E2.4 の NetworkDelay を差し引く）
+    long long budget_ms() const;
+    long long hard_ms(long long soft) const;  // SearchTimeMgr：思考時間の上限（目安の3倍まで、持ち時間と秒読みの安全な範囲で）
+    void arm_clock(long long start);          // 締め切りと目安を設定する   // 今の制限から思考時間（ms）を求める。制限なしは -1（§E2.4 の NetworkDelay を差し引く）
     void run_probe(Game& game, std::vector<RootMove>& rm);  // kProbe：窓 [T−1, T] で深さ順に読む
     void run_mate(const Game& game);                         // kMate：df-pn で詰みを探す
 

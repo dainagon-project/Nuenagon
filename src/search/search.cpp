@@ -1617,6 +1617,10 @@ struct Reporter {
     mutable int prev_score = 0;
     mutable bool mate_reported = false;
     std::vector<RootMove>* out;
+    mutable Move tm_best{};    // SearchTimeMgr：前の反復の最善手と値、迷いの量
+    mutable bool tm_has = false;
+    mutable int tm_score = 0;
+    mutable double tm_inst = 0.0;
 
     void operator()(int depth, const std::vector<RootMove>& rm, int seldepth) const {
         const long long nodes = sh->nodes.load(std::memory_order_relaxed);
@@ -1656,6 +1660,28 @@ struct Reporter {
             prev_best = best.move;
             has_prev = true;
             prev_score = best.score;
+        }
+        // SearchTimeMgr：反復を読み終えるたびに、次の反復を始めるかを決める。
+        //   最善手が変わったら「迷い」を足し（反復ごとに減っていく）、評価が下がったら伸ばす。
+        //   止める時刻 = 目安 × 係数 × 0.7（次の反復は今までより長くかかるので、目安より前に止める）
+        if (!rm.empty()) {
+            const RootMove& best = rm[0];
+            const bool changed = tm_has && !(best.move.from == tm_best.from && best.move.to == tm_best.to &&
+                                             best.move.type == tm_best.type && best.move.is_drop == tm_best.is_drop &&
+                                             best.move.is_promote == tm_best.is_promote);
+            tm_inst = tm_inst * 0.6 + (changed ? 1.0 : 0.0);
+            const bool dropped = tm_has && std::abs(tm_score) < kMateBound && tm_score - best.score >= 50;
+            tm_best = best.move;
+            tm_score = best.score;
+            tm_has = true;
+            const long long soft = sh->tm_soft.load(std::memory_order_relaxed);
+            if (soft > 0 && depth >= 4) {
+                double f = 0.75 + 1.25 * tm_inst;
+                if (dropped) f *= 1.4;
+                f = std::clamp(f, 0.6, 3.0);
+                const long long el = now_ms() - sh->tm_start.load(std::memory_order_relaxed);
+                if (el >= (long long)(soft * f * 0.7)) sh->stop = true;
+            }
         }
         if (sh->root_report) sh->root_report(depth, rm, nodes, ms);
         *out = rm;
@@ -1708,7 +1734,10 @@ long long Job::nodes() const { return sh_.nodes.load(); }
 
 // 動いているジョブに上限を付ける（§E9.5 の promote）。時間は今から、ノード数は今の数から足す
 void Job::extend(long long time_ms, long long nodes, int depth) {
-    if (time_ms > 0) sh_.deadline_ms = now_ms() + time_ms;
+    if (time_ms > 0) {
+        sh_.tm_soft = 0;  // SearchTimeMgr：promote の時間は決められた長さなので、早く止めない
+        sh_.deadline_ms = now_ms() + time_ms;
+    }
     if (nodes > 0) sh_.node_limit = sh_.nodes.load() + nodes;
     if (depth > 0) sh_.max_depth = std::min(depth, kMaxDepth);
 }
@@ -1734,9 +1763,33 @@ long long Job::budget_ms() const {
     return std::max<long long>(1, think);
 }
 
-void Job::ponder_hit() {
+void Job::ponder_hit() { arm_clock(now_ms()); }
+
+// SearchTimeMgr：上限は目安の3倍まで。持ち時間の1/4＋加算＋秒読み、残りの持ち時間（＋秒読み）の安全な範囲を超えない
+long long Job::hard_ms(long long soft) const {
+    if (lim_.movetime > 0) return soft;
+    const bool black = root_.board.turn == BLACK;
+    const long long my = std::max<long long>(0, black ? lim_.btime : lim_.wtime);
+    const long long inc = black ? lim_.binc : lim_.winc;
+    const long long margin = 100;
+    long long cap = lim_.byoyomi > 0 ? my + lim_.byoyomi - margin : my - margin;
+    cap = std::min(cap, my / 4 + inc + lim_.byoyomi - margin);
+    cap -= sh_.opt.network_delay;
+    return std::max<long long>(soft, std::min(3 * soft, cap));
+}
+
+void Job::arm_clock(long long start) {
     const long long b = budget_ms();
-    sh_.deadline_ms = b > 0 ? now_ms() + b : 0;
+    if (b <= 0) { sh_.deadline_ms = 0; sh_.tm_soft = 0; return; }
+    if (sh_.opt.search_time_mgr && lim_.movetime <= 0) {
+        sh_.tm_soft = b;
+        sh_.tm_start = start;
+        sh_.deadline_ms = start + hard_ms(b);
+    }
+    else {
+        sh_.tm_soft = 0;
+        sh_.deadline_ms = start + b;
+    }
 }
 
 // kProbe（§E5.4、§E9.4）：窓 [T−1, T] で深さ順に読む。読み切った段の結論を、最後の結論とする
@@ -1853,10 +1906,7 @@ void Job::run() {
             sh_.sink("info string Nuenagon cpu: 探索スレッドを固定できない（" + err + "）。OS に任せる");
         }
     }
-    if (!lim_.ponder) {
-        const long long b = budget_ms();
-        sh_.deadline_ms = b > 0 ? start + b : 0;
-    }
+    if (!lim_.ponder) arm_clock(start);
 
     Game game = root_;
     if (null_root_) {

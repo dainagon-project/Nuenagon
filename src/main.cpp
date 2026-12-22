@@ -173,6 +173,7 @@ const SearchFlag kSearchFlags[] = {
     {"SearchTTNodeType", &search::Options::search_tt_node_type},
     {"SearchTTRelabel", &search::Options::search_tt_relabel},
     {"SearchFailLowNoMove", &search::Options::search_fail_low_no_move},
+    {"SearchTimeMgr", &search::Options::search_time_mgr},
     {"SearchWasPV", &search::Options::search_was_pv},
     {"SearchSingularRate", &search::Options::search_singular_rate},
     {"SearchSingularCut", &search::Options::search_singular_cut},
