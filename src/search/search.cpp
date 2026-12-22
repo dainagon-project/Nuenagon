@@ -1428,7 +1428,10 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
         count(SearchCounters::kTTStore);
         // SearchWasPV：α 以下で終わった節点は、親が PV だった節点なら印を受け継ぐ
         const bool store_pv = pv_node || (o.search_was_pv && (ttpv || (bound == kUpper && ply > 0 && ttpv_[ply - 1])));
-        sh_.tt->store(key, depth, to_tt(best, ply), bound, best_move, true, store_pv);
+        // SearchFailLowNoMove：α 以下で終わった節点（上限）では、どの手も良くなかったので手を書かない（同じ局面の前の手は残る）。
+        //   一番点の良かった手を書くと、次に来たとき意味の無い静かな手が置換表の手になり、評価だけの打ち切りや並べ方を狂わせる
+        const bool store_move = !(o.search_fail_low_no_move && bound == kUpper);
+        sh_.tt->store(key, depth, to_tt(best, ply), bound, best_move, store_move, store_pv);
     }
 
     // 静的評価の補正（SearchCorrHist）：探索の結果と、補正の前の静的評価のずれを覚える（確かな値だけ）
