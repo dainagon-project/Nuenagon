@@ -899,10 +899,23 @@ int main() {
         else if (cmd == "mate") {
             long long max_nodes = 0;
             if (!(in >> max_nodes)) max_nodes = 1000000;
+            int tt_log2 = 0;  // 表の大きさ（2 のべき乗の指数）。省けば今の大きさのまま
+            if (in >> tt_log2 && tt_log2 >= 10 && tt_log2 <= 30 && (1 << tt_log2) != DFPN_TT_SIZE) {
+                DFPN_TT_SIZE = 1 << tt_log2;
+                mate_search.resize_hash();
+            }
+            int mate_threads = 1;
+            if (in >> mate_threads) mate_search.set_threads(mate_threads);
+            else mate_search.set_threads(1);
             mate_search.clear();
             mate_search.set_max_nodes(max_nodes);
             g_searching = true;
+            const auto t0 = std::chrono::steady_clock::now();
             bool found = mate_search.search_mate(game.board);
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            reply("info string mate nodes " + std::to_string(mate_search.get_node_count()) + " time " + std::to_string(ms) +
+                  " length " + std::to_string(mate_search.get_mate_length()) +
+                  " rootpn " + std::to_string(mate_search.root_pn) + " rootdn " + std::to_string(mate_search.root_dn));
             reply(found ? "mate " + mate_search.get_best_mate() : "mate none");
         }
         else if (cmd == "quit") {
