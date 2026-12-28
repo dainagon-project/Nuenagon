@@ -74,6 +74,8 @@ struct Options {
     bool search_see_prune = true;       // SearchSEEPrune：浅い深さで、SEE の悪い取る手・静かな手を刈る
     bool search_cont_hist = true;       // SearchContHistory：連続履歴（直前の手・2手前の手との組み合わせ）を並べ替えに使う
     bool search_mate1 = true;           // SearchMate1Ply：各節点で、1手で詰む手（王手）を調べる
+    bool mate_thread = false;           // SearchMateThread：本体の探索と同時に、別のスレッドで根の詰み探索を動かす（Threads のうち1つを使う）
+    bool mate_shortest = false;         // SearchMateShortest：同時に動かす詰み探索で、最短の詰みまで確かめる
     bool search_drop_prune = true;      // SearchDropPrune：浅い深さで、玉から遠く、どの駒にも利かない打つ手を刈る
     bool search_iir = false;             // SearchIIR：置換表に手が無いとき、1手浅く読む
     bool search_improving = false;       // SearchImproving：評価値が2手前より上がっているかで、枝刈りを調整する

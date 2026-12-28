@@ -123,6 +123,8 @@ const SearchFlag kSearchFlags[] = {
     {"SearchSEEPrune", &search::Options::search_see_prune},
     {"SearchContHistory", &search::Options::search_cont_hist},
     {"SearchMate1Ply", &search::Options::search_mate1},
+    {"SearchMateThread", &search::Options::mate_thread},
+    {"SearchMateShortest", &search::Options::mate_shortest},
     {"SearchDropPrune", &search::Options::search_drop_prune},
     {"SearchIIR", &search::Options::search_iir},
     {"SearchImproving", &search::Options::search_improving},

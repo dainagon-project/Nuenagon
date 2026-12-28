@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <iostream>
 #if NUENAGON_SIMD_AVX2
 #include <immintrin.h>
@@ -55,7 +56,8 @@ constexpr int kHistLimit = 16384;        // 履歴の値の上限（減衰つき
 constexpr int kMaxQuiets = 64;           // 減点（履歴の malus）に使う、試した静かな手の数
 constexpr long long kMateProbeNodes = 300000;  // 根の詰み探索に使うノード数の上限
 constexpr int kMateProbeTableSize = 1 << 16;   // 根の詰み探索の表の大きさ（大きい表は確保だけで数十ms かかる）
-constexpr long long kMateProbeMsNoLimit = 200; // 締め切りの無い探索での詰み探索の時間（ms）
+constexpr long long kMateProbeMsNoLimit = 200;
+constexpr int kMateThreadTableSize = 1 << 21;   // 同時の詰み探索の表の大きさ（約48MB） // 締め切りの無い探索での詰み探索の時間（ms）
 constexpr int kQLimit = 16;              // 静止探索の手数の上限（駒を取る手だけ）
 constexpr int kQCheckLimit = 4;          // 静止探索で王手を受けている局面の手数の上限
 constexpr int kNoEval = -kInf;           // 静的評価が無い（王手を受けている節点）
@@ -1956,7 +1958,8 @@ void Job::run() {
     }
 
     // 根の詰み探索（§E5.7）：短い時間（ノード数）だけ詰みを探し、見つかればその手で終える
-    if (!null_root_ && !lim_.ponder && lim_.root_mate_probe && (sh_.ev.net || sh_.ev.hk)) {
+    const bool mate_thread_on = sh_.opt.mate_thread && !null_root_ && !lim_.ponder && lim_.root_mate_probe;
+    if (!mate_thread_on && !null_root_ && !lim_.ponder && lim_.root_mate_probe && (sh_.ev.net || sh_.ev.hk)) {
         DfpnSearcher mate(&searching_, kMateProbeTableSize);  // 表はこの探索専用（共有の変数は使わない）
         mate.set_max_nodes(kMateProbeNodes);
         // 詰み探索は持ち時間の1割まで（締め切りが無い探索では 200ms まで）。決定的モードでは時間で止めない（§E5.9）。
@@ -1996,6 +1999,29 @@ void Job::run() {
     const int threads = sh_.opt.threads;
     int helpers = 0;
     if (!sh_.opt.deterministic && pool_) helpers = std::max(0, std::min(threads - 1, pool_->size()));
+    // 同時の詰み探索（SearchMateThread）：Threads のうち1つを詰み探索に回す。詰みが見つかれば、持ち時間のある
+    // 探索では本体を止める（go infinite・ponder では止めず、終わってから詰みの手を選ぶ）
+    struct MateShared { std::atomic<bool> run{true}; std::atomic<bool> found{false}; std::string move; int plies = 0; };
+    auto ms = std::make_shared<MateShared>();
+    std::thread mate_th;
+    if (mate_thread_on) {
+        if (helpers > 0) helpers--;
+        const long long dl = sh_.deadline_ms.load();
+        const bool shortest = sh_.opt.mate_shortest;
+        const Board root_board = game.board;
+        mate_th = std::thread([this, ms, dl, shortest, root_board]() {
+            DfpnSearcher mate(&ms->run, kMateThreadTableSize);
+            mate.set_max_nodes(1ll << 40);
+            if (dl > 0) mate.set_deadline_ms(dl);
+            mate.shortest_ = shortest;
+            if (mate.search_mate(root_board)) {  // 止められても、それまでに見つけた一番短い詰みを使う
+                ms->move = mate.get_best_mate();
+                ms->plies = std::max(1, mate.get_mate_length());
+                ms->found = true;
+                if (dl > 0) sh_.stop = true;  // 本体を止める
+            }
+        });
+    }
 
     // helper（Lazy SMP）：置換表を共有して、段を変えて読む
     auto helpers_sync = std::make_shared<HelperSync>();
@@ -2013,6 +2039,22 @@ void Job::run() {
     std::vector<RootMove> main_rm = rm;
     main_worker.iterate(main_rm, max_depth, &report);
     publish_stats(sh_);
+    if (mate_th.joinable()) {
+        ms->run = false;
+        mate_th.join();
+        if (ms->found) {
+            for (const RootMove& r : rm) {
+                if (move_to_usi(r.move) != ms->move) continue;
+                RootMove found = r;
+                found.score = kMate - ms->plies;
+                found.depth = std::max(found.depth, ms->plies);
+                found.seldepth = std::max(found.seldepth, ms->plies);
+                found.pv.assign(1, r.move);
+                result_.assign(1, found);
+                break;
+            }
+        }
+    }
 
     // 止めて、始まった helper が終わるまで待つ
     sh_.stop = true;
