@@ -907,9 +907,13 @@ int main() {
             }
             if (const char* e8 = std::getenv("DFPN_EPS8")) mate_search.eps8_ = std::atoi(e8);
             if (std::getenv("DFPN_NOINF")) mate_search.inferior_loop_ = false;
+            mate_search.long_pn_ = !std::getenv("DFPN_NOLONG");
             int mate_threads = 1;
             if (in >> mate_threads) mate_search.set_threads(mate_threads);
             else mate_search.set_threads(1);
+            int mate_shortest = 0;  // 4 つ目に 1 を渡すと、最短の詰みを求める
+            if (!(in >> mate_shortest)) mate_shortest = 0;
+            mate_search.shortest_ = mate_shortest != 0;
             mate_search.clear();
             mate_search.set_max_nodes(max_nodes);
             g_searching = true;
@@ -918,7 +922,8 @@ int main() {
             const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
             reply("info string mate nodes " + std::to_string(mate_search.get_node_count()) + " time " + std::to_string(ms) +
                   " length " + std::to_string(mate_search.get_mate_length()) +
-                  " rootpn " + std::to_string(mate_search.root_pn) + " rootdn " + std::to_string(mate_search.root_dn));
+                  " rootpn " + std::to_string(mate_search.root_pn) + " rootdn " + std::to_string(mate_search.root_dn) +
+                  (mate_search.shortest_ ? std::string(" shortest ") + (mate_search.shortest_proved_ ? "proved" : "unproved") : std::string()));
             if (!found && std::getenv("MATE_DUMP")) { mate_search.dump_all_ = true; reply("info string " + mate_search.debug_frontier(game.board, 100000)); }
             if (found && std::getenv("MATE_PV")) {
                 std::string line = "info string matepv";

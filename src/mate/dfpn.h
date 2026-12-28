@@ -140,6 +140,7 @@ struct Probe {
     uint32_t hand = 0;  // 詰み・不詰の項目の持ち駒（証明駒・反証駒）
     int dep = 1 << 30;  // 不詰が読み筋の上の局面（千日手）に頼るとき、その局面の深さ。頼らなければ大きな値
     bool found = false; // 表に項目があった
+    uint16_t long_len = 0;  // 手数の上限つきで引いたとき、上限より長くて使えなかった詰みの手数（一番短いもの。無ければ 0）
 };
 constexpr uint16_t kLoopLen = 0xffff;  // 千日手に頼る不詰の印。頼った局面の鍵の下位 48 ビットを pn と amount に書く
 // 千日手に頼る不詰の項目は、根からその局面までの読み筋がまったく同じときだけ使う（読み筋の鍵の 36 ビットと、
@@ -148,6 +149,9 @@ constexpr uint64_t kPathMask = (1ull << 36) - 1;
 constexpr uint64_t kNoPath = ~0ull;
 inline uint64_t path_mix(uint64_t ph, uint64_t fk) { return (ph ^ fk) * 0x9FB21C651E98DF25ull + 0x632BE59BD9B4E019ull; }
 constexpr int kNoDep = 1 << 30;
+// 不詰の項目の len：手数の上限なしの不詰（本当に詰まない）は kNoLimit。手数の上限つきで読んだときの不詰は、
+// その節点から残っていた手数（この手数以内では詰まない）
+constexpr uint16_t kNoLimit = 0xfffe;
 
 // 表（いくつかの探索スレッドで共有する）。並列のときは、束ごとの小さな鍵で守る
 struct SharedTT {
@@ -211,6 +215,9 @@ private:
 public:
     bool inferior_loop_ = false; // 劣った繰り返しも千日手として扱う（ミクロコスモスで遅くなったので既定オフ）
     int eps8_ = 2;               // 閾値の余裕 ε（8 分の）
+    bool long_pn_ = true;        // 上限より長い詰みしか知らない子の証明数を、はみ出した手数だけ大きくする
+    int limit_ = 0;              // 手数の上限（0 なら上限なし）。最短の詰みを確かめるとき使う
+    bool shortest_ = false;      // 最短の詰みを求める（既定オフ：実戦の詰み探索は今のまま）
     std::vector<std::string> last_pv_;  // 最後に見つけた詰み手順
 private:  // 深さごとの、根からその局面までの読み筋の鍵
     std::vector<uint64_t> path_keys_;  // 深さごとの読み筋の局面
@@ -264,7 +271,42 @@ public:
     // 根の証明数・反証数（調べるため）
     uint32_t root_pn = 0, root_dn = 0;
 
+    // 詰みを探す。shortest_ なら、見つけた詰みより 2 手短い上限で読み直すのを、詰まなくなるまで繰り返す
+    // （上限つきで詰まないと分かれば、その前に見つけた詰みが最短）。表はそのまま使い回す
     bool search_mate(const Board& root_board) {
+        limit_ = 0;
+        const bool found = search_once(root_board);
+        if (!found || !shortest_) return found;
+        if (std::getenv("DFPN_SHORT_LOG")) fprintf(stderr, "shortest: first mate len %d nodes %lld\n", mate_length, node_count);
+        long long total = node_count;
+        std::string best = best_mate_move;
+        std::vector<std::string> best_pv = last_pv_;
+        int best_len = mate_length;
+        shortest_proved_ = false;
+        while (best_len > 1) {
+            limit_ = best_len - 2;
+            const long long left = max_nodes - total;
+            if (left <= 0) break;
+            const long long keep_max = max_nodes;
+            max_nodes = left;
+            const bool f = search_once(root_board);
+            max_nodes = keep_max;
+            total += node_count;
+            if (std::getenv("DFPN_SHORT_LOG")) fprintf(stderr, "shortest: limit %d -> %s len %d nodes %lld total %lld\n", limit_, f ? "mate" : (root_dn == 0 ? "no mate" : "unknown"), f ? mate_length : 0, node_count, total);
+            if (f) { best = best_mate_move; best_pv = last_pv_; best_len = mate_length; continue; }
+            if (root_dn == 0) shortest_proved_ = true;  // 上限つきで詰まないと分かった：best_len が最短
+            break;
+        }
+        if (best_len <= 1) shortest_proved_ = true;
+        limit_ = 0;
+        clear();  // 上限つきの不詰が表に残らないように
+        node_count = total;
+        best_mate_move = best; last_pv_ = best_pv; mate_length = best_len;
+        return true;
+    }
+    bool shortest_proved_ = false;  // 最短であることを確かめ終えた
+
+    bool search_once(const Board& root_board) {
         best_mate_move = "";
         mate_length = 0;
         node_count = 0;
@@ -282,6 +324,8 @@ public:
                 helpers.back()->deadline_ms = deadline_ms;
                 helpers.back()->eps8_ = eps8_;
                 helpers.back()->inferior_loop_ = inferior_loop_;
+                helpers.back()->limit_ = limit_;
+                helpers.back()->long_pn_ = long_pn_;
                 DfpnSearcher* hp = helpers.back().get();
                 ths.emplace_back([hp, &root_board, this] { hp->run_root(root_board); st_->stop = true; });
             }
@@ -294,7 +338,7 @@ public:
             run_root(root_board);
         }
 
-        const Probe r = probe(stack_[0].bkey, stack_[0].hand_of(attacker));
+        const Probe r = probe(stack_[0].bkey, stack_[0].hand_of(attacker), dfpn_detail::kNoPath, limit_ > 0 ? limit_ : -1);
         root_pn = r.pn; root_dn = r.dn;
         if (r.pn != 0) return false;
         const std::vector<std::string> pv = get_mate_pv(root_board);
@@ -378,7 +422,8 @@ public:
         std::vector<Move> moves;
         for (int ply = 0; ply < dfpn_detail::kMaxDepth; ply++) {
             const uint32_t h = pos.hand_of(att);
-            const Probe me = probe(pos.bkey, h);
+            const int rem = limit_ > 0 ? std::max(0, limit_ - ply) : -1;  // 上限つきで読んだ表なら、残りの手数で引く
+            const Probe me = probe(pos.bkey, h, dfpn_detail::kNoPath, rem);
             if (me.pn != 0) break;
             const bool is_or = pos.p.turn == att;
             gen(pos, is_or, moves);
@@ -389,7 +434,7 @@ public:
                 const uint64_t ck = pos.key_after(moves[i]);
                 const uint32_t chand = child_hand(pos, moves[i], is_or, h);
                 if (seen.count(full_key(ck, chand))) continue;
-                const Probe c = probe(ck, chand);
+                const Probe c = probe(ck, chand, dfpn_detail::kNoPath, rem > 0 ? rem - 1 : rem);
                 if (c.pn != 0) continue;
                 if (is_or ? (int)c.len < best_len : (int)c.len > best_len) { best_len = c.len; best = (int)i; }
             }
@@ -684,7 +729,8 @@ private:
     }
 
     // 表を引く。持ち駒の優越で、詰み・不詰を別の持ち駒の項目からも使う
-    Probe probe(uint64_t key, uint32_t hand, uint64_t path_hash = dfpn_detail::kNoPath) const {
+    // rem >= 0（手数の上限つき）なら、rem 手以内の詰みと、rem 手以内では詰まないという不詰だけを使う
+    Probe probe(uint64_t key, uint32_t hand, uint64_t path_hash = dfpn_detail::kNoPath, int rem = -1) const {
         using namespace dfpn_detail;
         Probe r;
         r.hand = hand;
@@ -701,8 +747,13 @@ private:
                 r.pn = kInf; r.dn = 0; r.hand = e.hand; r.dep = (int)(packed >> 36); r.found = true; return r;
             }
             if (e.pn == 0) {
+                if (rem >= 0 && (int)e.len > rem) {
+                    if (hand_ge(hand, e.hand) && (r.long_len == 0 || e.len < r.long_len)) r.long_len = e.len;
+                    continue;
+                }
                 if (hand_ge(hand, e.hand)) { r.pn = 0; r.dn = kInf; r.len = e.len; r.hand = e.hand; r.found = true; return r; }
             } else if (e.dn == 0) {
+                if (rem >= 0 && (int)e.len < rem) continue;
                 if (hand_ge(e.hand, hand)) { r.pn = kInf; r.dn = 0; r.hand = e.hand; r.found = true; return r; }
             } else if (e.hand == hand) {
                 r.pn = e.pn; r.dn = e.dn; r.found = true;
@@ -718,15 +769,31 @@ private:
         DfpnNode* c = st_->cluster(key);
         const uint16_t am = (uint16_t)std::min<uint32_t>(amount, 0xffff);
         DfpnNode* slot = nullptr;
+        // 同じ盤面・同じ持ち駒の項目。詰み（証明）・不詰（反証）・途中の値を、種類ごとに分けて持つ
+        // （手数の上限つきで読むと、長い詰みと「短い手数では詰まない」が同じ局面に両方ありうるため）
+        const int kind = pn == 0 ? 1 : (dn == 0 && len != kLoopLen ? 2 : 0);
+        int avoid = -1;  // 追い出してはいけない項目（同じ局面の、別の種類の詰み・不詰）
+        int avoid2 = -1;
         for (int i = 0; i < kCluster; i++) {
             DfpnNode& e = c[i];
-            if (e.key == key && e.hand == hand) { slot = &e; break; }
+            if (e.key != key || e.hand != hand) continue;
+            const int ek = e.pn == 0 ? 1 : (e.dn == 0 && e.len != kLoopLen ? 2 : 0);
+            if (ek == kind) {
+                // 同じ種類：詰みは短い方、不詰は長い手数まで詰まない方を残す
+                if (kind == 1 && len > e.len) return;
+                if (kind == 2 && len < e.len) return;
+                slot = &e;
+                break;
+            }
+            if (ek == 0) { if (kind != 0) { slot = &e; break; } }      // 途中の値は、詰み・不詰で上書き
+            else if (avoid < 0) avoid = i; else avoid2 = i;           // 別の種類の詰み・不詰は残す
         }
         if (!slot) {
             int best = 0;
             long long worst = 1ll << 62;
             for (int i = 0; i < kCluster; i++) {
                 DfpnNode& e = c[i];
+                if (i == avoid || i == avoid2) continue;
                 if (e.key == 0) { best = i; break; }
                 // 詰み・不詰が分かった項目は残す（手間を大きく数える）
                 const bool loop = e.dn == 0 && e.len == kLoopLen;
@@ -812,6 +879,9 @@ private:
 #endif
 
         MPos& pos = stack_[d];
+        const int rem = limit_ > 0 ? limit_ - d : -1;            // この節点から残っている手数（上限なしは -1）
+        const int crem = rem >= 0 ? rem - 1 : -1;                // 子の残り
+        const uint16_t dlen = rem >= 0 ? (uint16_t)std::min(rem, (int)kNoLimit - 1) : kNoLimit;  // 不詰を書くときの len
         const bool is_or = pos.p.turn == attacker;
         const uint64_t key = pos.bkey;
         const uint32_t h = pos.hand_of(attacker);
@@ -831,17 +901,17 @@ private:
         }
         if (kids.empty()) {
             // 攻め方に王手が無い：不詰。玉方に手が無い（王手されている）：詰み
-            if (is_or) store(key, h, kInf, 0, 0, 1);
+            if (is_or) store(key, h, kInf, 0, kNoLimit, 1);
             else store(key, add_interpose(pos, 0, h), 0, kInf, 0, 1);
             return;
         }
-        if (d >= kMaxDepth) { store(key, h, kInf, 0, 0, 1); return; }
+        if (d >= kMaxDepth) { store(key, h, kInf, 0, dlen, 1); return; }
         // 表に無い子は、その局面の手の数で初めの値を決める（攻め方の王手の後は玉方の応手の数を証明数に、
         // 玉方の応手の後は攻め方の王手の数を反証数に）。手が無ければ、その場で詰み・不詰が決まる（1 手詰め・王手なし）
         for (const Child& c : kids) {
             if (reuse) break;
             if (path_.count(full_key(c.key, c.hand))) continue;
-            const Probe p = probe(c.key, c.hand);
+            const Probe p = probe(c.key, c.hand, kNoPath, crem);
             if (p.found) continue;
             look_ = pos;
             look_.do_move(c.m);
@@ -849,7 +919,7 @@ private:
             const uint32_t cnt = (uint32_t)lookbuf_.size();
             if (cnt == 0) {
                 if (is_or) store(c.key, add_interpose(look_, 0, c.hand), 0, kInf, 0, 1);  // 子は玉方：応手が無いので詰み
-                else store(c.key, c.hand, kInf, 0, 0, 1);                               // 子は攻め方：王手が無いので不詰
+                else store(c.key, c.hand, kInf, 0, kNoLimit, 1);                        // 子は攻め方：王手が無いので不詰
             } else {
                 if (is_or) store(c.key, c.hand, cnt, 1, 0, 1);
                 else store(c.key, c.hand, 1, cnt, 0, 1);
@@ -883,7 +953,15 @@ private:
                     if (ib != pathb_.end()) for (const auto& e : ib->second) if (hand_ge(e.first, c.hand)) { ldep = std::max(ldep, e.second); }
                 }
                 if (ldep >= 0) { p.pn = kInf; p.dn = 0; p.hand = c.hand; p.dep = ldep; }  // 読み筋の上の局面（千日手）：不詰
-                else p = probe(c.key, c.hand, ph_[d]);
+                else {
+                    p = probe(c.key, c.hand, ph_[d], crem);
+                    if (!p.found) { p.pn = 1; p.dn = 1; }
+                    // 上限より長い詰みしか知らない子は、その分だけ後回しにする（同じ長い手順を何度も読み直さない）
+                    if (long_pn_ && p.long_len > 0 && p.pn != 0 && p.dn != 0 && crem >= 0)
+                        p.pn = std::max<uint32_t>(p.pn, 1 + (uint32_t)(p.long_len - crem));
+                    // 手数の上限：子が攻め方なら 1 手以上、子が玉方なら（応手が無い詰みでなければ）2 手以上残っていないと詰ませられない
+                    if (rem >= 0 && p.pn != 0 && p.dn != 0 && (is_or ? crem < 2 : crem < 1)) { p.pn = kInf; p.dn = 0; p.dep = kNoDep; }
+                }
                 cpn[i] = p.pn; cdn[i] = p.dn; clen[i] = p.len; chand[i] = p.hand; cdep[i] = p.dep;
                 const uint32_t v = is_or ? p.pn : p.dn;  // 一番小さい子を選ぶ値
                 const uint32_t s = is_or ? p.dn : p.pn;  // 足し合わせる値
@@ -929,7 +1007,7 @@ private:
                     dep = is_or ? std::min(dep, cdep[i]) : std::max(dep, cdep[i]);
                 }
                 if (dep >= d) {
-                    store(key, h, kInf, 0, 0, amount);  // 反証駒は今の持ち駒（これ以下なら不詰）
+                    store(key, h, kInf, 0, dlen, amount);  // 反証駒は今の持ち駒（これ以下なら不詰）。上限つきなら残りの手数も
                 } else {
                     // 頼った局面の鍵（下位 32 ビット）を pn に書く
                     // 親までの読み筋の鍵（36 ビット）と、頼った局面の深さ（12 ビット）
