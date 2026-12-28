@@ -910,6 +910,7 @@ int main() {
             if (const char* e8 = std::getenv("DFPN_EPS8")) mate_search.eps8_ = std::atoi(e8);
             if (std::getenv("DFPN_NOINF")) mate_search.inferior_loop_ = false;
             mate_search.long_pn_ = !std::getenv("DFPN_NOLONG");
+            mate_search.pv_bias_ = std::getenv("DFPN_PVBIAS") ? std::atoi(std::getenv("DFPN_PVBIAS")) : 0;
             int mate_threads = 1;
             if (in >> mate_threads) mate_search.set_threads(mate_threads);
             else mate_search.set_threads(1);

@@ -215,6 +215,8 @@ private:
 public:
     bool inferior_loop_ = false; // 劣った繰り返しも千日手として扱う（ミクロコスモスで遅くなったので既定オフ）
     int eps8_ = 2;               // 閾値の余裕 ε（8 分の）
+    int pv_bias_ = 0;            // 最短の読み直しで、前の詰み手順から外れる子の値を何倍にするか（0 なら使わない）
+    std::vector<uint64_t> pv_fk_;
     bool long_pn_ = true;        // 上限より長い詰みしか知らない子の証明数を、はみ出した手数だけ大きくする
     int limit_ = 0;              // 手数の上限（0 なら上限なし）。最短の詰みを確かめるとき使う
     bool shortest_ = false;      // 最短の詰みを求める（既定オフ：実戦の詰み探索は今のまま）
@@ -284,6 +286,20 @@ public:
         int best_len = mate_length;
         shortest_proved_ = false;
         while (best_len > 1) {
+            if (pv_bias_) {
+                // 前の詰み手順の局面（鍵と持ち駒）を覚える。読み直しで、その手順の上の局面では手順から外れる子を後回しにする
+                pv_fk_.clear();
+                MPos pos; pos.from_board(root_board);
+                std::vector<Move> mv;
+                pv_fk_.push_back(full_key(pos.bkey, pos.hand_of(root_board.turn)));
+                for (size_t k = 0; k < best_pv.size(); k++) {
+                    gen(pos, (k % 2) == 0, mv);
+                    bool hit = false;
+                    for (const Move& m : mv) if (move_to_usi(m) == best_pv[k]) { pos.do_move(m); hit = true; break; }
+                    if (!hit) break;
+                    pv_fk_.push_back(full_key(pos.bkey, pos.hand_of(root_board.turn)));
+                }
+            }
             limit_ = best_len - 2;
             const long long left = max_nodes - total;
             if (left <= 0) break;
@@ -326,6 +342,8 @@ public:
                 helpers.back()->inferior_loop_ = inferior_loop_;
                 helpers.back()->limit_ = limit_;
                 helpers.back()->long_pn_ = long_pn_;
+                helpers.back()->pv_bias_ = pv_bias_;
+                helpers.back()->pv_fk_ = pv_fk_;
                 DfpnSearcher* hp = helpers.back().get();
                 ths.emplace_back([hp, &root_board, this] { hp->run_root(root_board); st_->stop = true; });
             }
@@ -932,6 +950,7 @@ private:
         path_keys_[d] = fk;
 
         const size_t n = kids.size();
+        const bool on_pv = pv_bias_ && limit_ > 0 && (size_t)d + 1 < pv_fk_.size() && pv_fk_[d] == fk;
         Scratch& sc = scratch_[d];
         sc.resize(n);
         uint32_t* cpn = sc.pn.data(); uint32_t* cdn = sc.dn.data(); uint32_t* chand = sc.hand.data();
@@ -956,6 +975,11 @@ private:
                 else {
                     p = probe(c.key, c.hand, ph_[d], crem);
                     if (!p.found) { p.pn = 1; p.dn = 1; }
+                    // 前の詰み手順の上の局面では、手順から外れる子の値を大きくする（攻め方は証明数、玉方は反証数）
+                    if (on_pv && p.pn != 0 && p.dn != 0 && full_key(c.key, c.hand) != pv_fk_[d + 1]) {
+                        if (is_or) p.pn = (uint32_t)std::min<uint64_t>(kInf - 1, (uint64_t)p.pn * pv_bias_);
+                        else p.dn = (uint32_t)std::min<uint64_t>(kInf - 1, (uint64_t)p.dn * pv_bias_);
+                    }
                     // 上限より長い詰みしか知らない子は、その分だけ後回しにする（同じ長い手順を何度も読み直さない）
                     if (long_pn_ && p.long_len > 0 && p.pn != 0 && p.dn != 0 && crem >= 0)
                         p.pn = std::max<uint32_t>(p.pn, 1 + (uint32_t)(p.long_len - crem));
