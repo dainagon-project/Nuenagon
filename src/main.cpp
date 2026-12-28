@@ -911,6 +911,10 @@ int main() {
             if (std::getenv("DFPN_NOINF")) mate_search.inferior_loop_ = false;
             mate_search.long_pn_ = !std::getenv("DFPN_NOLONG");
             mate_search.pv_bias_ = std::getenv("DFPN_PVBIAS") ? std::atoi(std::getenv("DFPN_PVBIAS")) : 0;
+            mate_search.pv_bias_or_only_ = std::getenv("DFPN_PVBIAS_OR") != nullptr;
+            mate_search.lb_disproof_ = std::getenv("DFPN_LB") != nullptr;
+            mate_search.back_pass_ = std::getenv("DFPN_BACK") != nullptr;
+            if (const char* bn = std::getenv("DFPN_BACK_NODES")) mate_search.back_nodes_ = std::atoll(bn);
             int mate_threads = 1;
             if (in >> mate_threads) mate_search.set_threads(mate_threads);
             else mate_search.set_threads(1);
