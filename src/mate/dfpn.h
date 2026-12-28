@@ -87,9 +87,12 @@ struct MPos {
     void from_board(const Board& b) {
         p = b.bit_pos;
         bkey = 0;
+        // 玉の位置は盤から数え直す（玉の無い攻め方に、前の局面の玉の位置が残っていることがあるため）
+        p.king_sq[BLACK] = p.king_sq[WHITE] = -1;
         for (int sq = 0; sq < 81; sq++) {
             const int v = b.pieces[sq];
             pc[sq] = (uint8_t)v;
+            if (v && (v & 15) == KING) p.king_sq[v > 16 ? WHITE : BLACK] = sq;
             if (v) bkey ^= ZOBRIST_BOARD[v > 16 ? WHITE : BLACK][v & 15][sq];
         }
         if (p.turn == WHITE) bkey ^= ZOBRIST_TURN;
@@ -203,7 +206,13 @@ private:
     std::vector<MPos> stack_;                 // 深さごとの局面
     std::vector<std::vector<Child>> kids_;    // 深さごとの子（手と、指した後の鍵・持ち駒）
     std::unordered_map<uint64_t, int> path_;  // 読み筋の上の局面 → 深さ（千日手の検出）
-    std::vector<uint64_t> ph_;  // 深さごとの、根からその局面までの読み筋の鍵
+    std::vector<uint64_t> ph_;
+    std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, int>>> pathb_;  // 読み筋の上の盤面 → (攻め方の持ち駒, 深さ)
+public:
+    bool inferior_loop_ = false; // 劣った繰り返しも千日手として扱う（ミクロコスモスで遅くなったので既定オフ）
+    int eps8_ = 2;               // 閾値の余裕 ε（8 分の）
+    std::vector<std::string> last_pv_;  // 最後に見つけた詰み手順
+private:  // 深さごとの、根からその局面までの読み筋の鍵
     std::vector<uint64_t> path_keys_;  // 深さごとの読み筋の局面
     std::vector<uint64_t> kids_fk_;    // kids_[d] を作った局面の鍵
     struct Scratch {
@@ -248,6 +257,9 @@ public:
     int get_mate_length() const { return mate_length; }
     long long get_node_count() const { return node_count; }
     long long trace_from_ = 1ll << 62;
+    bool dump_all_ = false;
+    int trace_maxd_ = 0;
+    Move path_moves_[dfpn_detail::kMaxDepth + 2];
     long long trace_reuse_ = 0;
     // 根の証明数・反証数（調べるため）
     uint32_t root_pn = 0, root_dn = 0;
@@ -268,6 +280,8 @@ public:
                 helpers.emplace_back(new DfpnSearcher(st_, searching_flag, i));
                 helpers.back()->max_nodes = max_nodes;
                 helpers.back()->deadline_ms = deadline_ms;
+                helpers.back()->eps8_ = eps8_;
+                helpers.back()->inferior_loop_ = inferior_loop_;
                 DfpnSearcher* hp = helpers.back().get();
                 ths.emplace_back([hp, &root_board, this] { hp->run_root(root_board); st_->stop = true; });
             }
@@ -284,6 +298,7 @@ public:
         root_pn = r.pn; root_dn = r.dn;
         if (r.pn != 0) return false;
         const std::vector<std::string> pv = get_mate_pv(root_board);
+        last_pv_ = pv;
         if (!pv.empty()) {
             best_mate_move = pv[0];
             mate_length = r.len > 0 ? (int)r.len : (int)pv.size();
@@ -305,6 +320,7 @@ public:
             scratch_.resize(dfpn_detail::kMaxDepth + 2);
         }
         path_.clear();
+        pathb_.clear();
         std::fill(kids_fk_.begin(), kids_fk_.end(), 0);
         stack_[0].from_board(root_board);
 
@@ -344,7 +360,7 @@ public:
                 if (v < bv) { bv = v; best = (int)i; }
             }
             if (best < 0) { outs += " loop"; break; }
-            if (ply < 12) outs += " " + move_to_usi(moves[best]);
+            if (ply < 12 || dump_all_) outs += " " + move_to_usi(moves[best]);
             pos.do_move(moves[best]);
             seen[full_key(pos.bkey, pos.hand_of(att))] = 1;
         }
@@ -841,6 +857,7 @@ private:
         }
 
         path_[fk] = d;
+        pathb_[key].push_back({h, d});
         ph_[d] = path_mix(d > 0 ? ph_[d - 1] : 0x2545F4914F6CDD1Dull, fk);
         path_keys_[d] = fk;
 
@@ -858,7 +875,14 @@ private:
                 const Child& c = kids[i];
                 Probe p;
                 auto it = path_.find(full_key(c.key, c.hand));
-                if (it != path_.end()) { p.pn = kInf; p.dn = 0; p.hand = c.hand; p.dep = it->second; }  // 読み筋の上の局面（千日手）：不詰
+                int ldep = it != path_.end() ? it->second : -1;
+                // 読み筋の上に同じ盤面があり、攻め方の持ち駒がそのとき以下なら、攻め方は何も得ていない（劣った繰り返し）：
+                // 千日手と同じく不詰として扱う（その先祖が詰むなら、この回り道を通らない詰みがある）
+                if (ldep < 0 && inferior_loop_) {
+                    auto ib = pathb_.find(c.key);
+                    if (ib != pathb_.end()) for (const auto& e : ib->second) if (hand_ge(e.first, c.hand)) { ldep = std::max(ldep, e.second); }
+                }
+                if (ldep >= 0) { p.pn = kInf; p.dn = 0; p.hand = c.hand; p.dep = ldep; }  // 読み筋の上の局面（千日手）：不詰
                 else p = probe(c.key, c.hand, ph_[d]);
                 cpn[i] = p.pn; cdn[i] = p.dn; clen[i] = p.len; chand[i] = p.hand; cdep[i] = p.dep;
                 const uint32_t v = is_or ? p.pn : p.dn;  // 一番小さい子を選ぶ値
@@ -918,7 +942,7 @@ private:
             if (my_pn >= pn_th || my_dn >= dn_th || abort_search) break;
 
             // 一番有望な子を、閾値に余裕を持たせて読む（1 + ε、ε = 1/4）
-            const uint64_t eps_num = 2 + (uint64_t)(tid_ & 3);  // ε = 1/4（呼んだスレッド）、助けのスレッドは少しずつ大きく
+            const uint64_t eps_num = (uint64_t)eps8_ + (uint64_t)(tid_ & 3);  // ε = eps8_/8（呼んだスレッド）、助けのスレッドは少しずつ大きく
             const uint32_t second_th =
                 second_v >= kInf ? kInf : (uint32_t)std::min<uint64_t>(kInf, (uint64_t)second_v + second_v * eps_num / 8 + 1);
             uint32_t c_pn_th, c_dn_th;
@@ -931,9 +955,22 @@ private:
             }
             stack_[d + 1] = pos;
             stack_[d + 1].do_move(kids[best].m);
+#ifdef DFPN_TRACE
+            path_moves_[d] = kids[best].m;
+            if (d + 1 > trace_maxd_ && (d + 1) % 100 == 0) {
+                trace_maxd_ = d + 1;
+                std::string mv;
+                for (int k = 0; k <= d; k++) mv += " " + move_to_usi(path_moves_[k]);
+                fprintf(stderr, "pathdump depth=%d moves%s\n", d + 1, mv.c_str());
+            }
+#endif
             mid(d + 1, c_pn_th, c_dn_th);
             if (abort_search) break;
         }
         path_.erase(fk);
+        {
+            auto ib = pathb_.find(key);
+            if (ib != pathb_.end()) { ib->second.pop_back(); if (ib->second.empty()) pathb_.erase(ib); }
+        }
     }
 };

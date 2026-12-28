@@ -1,3 +1,4 @@
+#include <cstdlib>
 // Nuenagon の標準入出力の窓口。命令を1行ずつ読み、応答を1行ずつ返す（N1〜N3 の命令＋N4 の USI）。
 #include <algorithm>
 #include <atomic>
@@ -904,6 +905,8 @@ int main() {
                 DFPN_TT_SIZE = 1 << tt_log2;
                 mate_search.resize_hash();
             }
+            if (const char* e8 = std::getenv("DFPN_EPS8")) mate_search.eps8_ = std::atoi(e8);
+            if (std::getenv("DFPN_NOINF")) mate_search.inferior_loop_ = false;
             int mate_threads = 1;
             if (in >> mate_threads) mate_search.set_threads(mate_threads);
             else mate_search.set_threads(1);
@@ -916,6 +919,12 @@ int main() {
             reply("info string mate nodes " + std::to_string(mate_search.get_node_count()) + " time " + std::to_string(ms) +
                   " length " + std::to_string(mate_search.get_mate_length()) +
                   " rootpn " + std::to_string(mate_search.root_pn) + " rootdn " + std::to_string(mate_search.root_dn));
+            if (!found && std::getenv("MATE_DUMP")) { mate_search.dump_all_ = true; reply("info string " + mate_search.debug_frontier(game.board, 100000)); }
+            if (found && std::getenv("MATE_PV")) {
+                std::string line = "info string matepv";
+                for (const auto& m : mate_search.last_pv_) line += " " + m;
+                reply(line);
+            }
             reply(found ? "mate " + mate_search.get_best_mate() : "mate none");
         }
         else if (cmd == "quit") {
