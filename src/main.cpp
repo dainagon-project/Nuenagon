@@ -914,6 +914,7 @@ int main() {
             mate_search.pv_bias_or_only_ = std::getenv("DFPN_PVBIAS_OR") != nullptr;
             mate_search.lb_disproof_ = std::getenv("DFPN_LB") != nullptr;
             mate_search.back_pass_ = std::getenv("DFPN_BACK") != nullptr;
+            mate_search.vpn_ = std::getenv("DFPN_VPN") ? std::atoi(std::getenv("DFPN_VPN")) : 0;
             if (const char* bn = std::getenv("DFPN_BACK_NODES")) mate_search.back_nodes_ = std::atoll(bn);
             int mate_threads = 1;
             if (in >> mate_threads) mate_search.set_threads(mate_threads);

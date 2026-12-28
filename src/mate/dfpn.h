@@ -161,6 +161,7 @@ struct SharedTT {
     bool mt = false;                       // 並列で使っている
     std::atomic<bool> stop{false};         // どれかのスレッドが根を解いた（または打ち切った）
     std::atomic<long long> nodes{0};       // 全スレッドのノード数（並列のとき）
+    std::atomic<uint8_t> active[1 << 20];  // いまどれかのスレッドが読んでいる局面の数（仮の証明数に使う）
     void init(int size) {
         tt.assign(size, DfpnNode{});
         mask = (uint64_t)(size - 1) & ~(uint64_t)(kCluster - 1);
@@ -219,6 +220,7 @@ public:
     std::vector<uint64_t> pv_fk_;
     bool pv_bias_or_only_ = false;
     const MPos* root_override_ = nullptr;  // 根を盤でなく、この局面にする（後ろ向きの確かめで使う）
+    int vpn_ = 0;                // 仮の証明数の重み（0 なら使わない）
     bool back_pass_ = false;     // 最短の確かめを、詰み手順の終わりから根へ順に行う
     long long back_nodes_ = 4000000;  // その 1 局面あたりのノード数
     bool lb_disproof_ = false;   // 上限つきの不詰に、子から組み立てた手数の下限を書く  // 前の手順から外れる子を後回しにするのは攻め方の局面だけ（玉方の逃れ方はそのまま）
@@ -385,6 +387,7 @@ public:
                 helpers.back()->long_pn_ = long_pn_;
                 helpers.back()->pv_bias_ = pv_bias_;
                 helpers.back()->pv_fk_ = pv_fk_;
+                helpers.back()->vpn_ = vpn_;
                 helpers.back()->pv_bias_or_only_ = pv_bias_or_only_;
                 helpers.back()->lb_disproof_ = lb_disproof_;
                 DfpnSearcher* hp = helpers.back().get();
@@ -990,6 +993,8 @@ private:
         }
 
         path_[fk] = d;
+        const size_t act_i = (size_t)((fk * 0x9E3779B97F4A7C15ull) >> 44);
+        if (vpn_ > 0 && st_->mt) st_->active[act_i].fetch_add(1, std::memory_order_relaxed);
         pathb_[key].push_back({h, d});
         ph_[d] = path_mix(d > 0 ? ph_[d - 1] : 0x2545F4914F6CDD1Dull, fk);
         path_keys_[d] = fk;
@@ -1032,7 +1037,13 @@ private:
                     if (rem >= 0 && p.pn != 0 && p.dn != 0 && (is_or ? crem < 2 : crem < 1)) { p.pn = kInf; p.dn = 0; p.dep = kNoDep; p.len = (uint16_t)std::max(0, crem); }
                 }
                 cpn[i] = p.pn; cdn[i] = p.dn; clen[i] = p.len; chand[i] = p.hand; cdep[i] = p.dep;
-                const uint32_t v = is_or ? p.pn : p.dn;  // 一番小さい子を選ぶ値
+                uint32_t v = is_or ? p.pn : p.dn;  // 一番小さい子を選ぶ値
+                if (vpn_ > 0 && st_->mt && v != 0 && v < kInf) {
+                    // 仮の証明数：ほかのスレッドが読んでいる子は、その分だけ値を大きく見て、別の子を選ぶ
+                    const size_t ci = (size_t)((full_key(c.key, c.hand) * 0x9E3779B97F4A7C15ull) >> 44);
+                    const uint32_t a = st_->active[ci].load(std::memory_order_relaxed);
+                    if (a) v = (uint32_t)std::min<uint64_t>(kInf - 1, (uint64_t)v + (uint64_t)a * (uint64_t)vpn_);
+                }
                 const uint32_t s = is_or ? p.dn : p.pn;  // 足し合わせる値
                 sum = std::min<uint64_t>(kInf - 1, sum + s);  // 足し合わせは kInf - 1 で止める（kInf は詰み・不詰だけ）
                 if (v < best_v) { second_v = best_v; best_v = v; best = (int)i; }
@@ -1129,6 +1140,7 @@ private:
             if (abort_search) break;
         }
         path_.erase(fk);
+        if (vpn_ > 0 && st_->mt) st_->active[act_i].fetch_sub(1, std::memory_order_relaxed);
         {
             auto ib = pathb_.find(key);
             if (ib != pathb_.end()) { ib->second.pop_back(); if (ib->second.empty()) pathb_.erase(ib); }
