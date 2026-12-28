@@ -272,6 +272,7 @@ public:
         for (int i = 0; i < 16; ++i) type_bb[i] = Bitboard();
 
         turn = current_turn;
+        king_sq[BLACK] = king_sq[WHITE] = -1;  // 玉の無い側は -1（前の局面の玉の位置を残さない）
         for (int c = 0; c < 2; ++c) {
             for (int p = 1; p <= 7; ++p) hand[c][p] = hand_pieces[c][p];
         }
