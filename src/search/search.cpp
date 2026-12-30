@@ -312,7 +312,7 @@ namespace {
 class Worker {
 public:
     Worker(Job::Shared& sh, const Game& root, int id)
-        : sh_(sh), game_(root), id_(id), buf_(new MoveBuf[kMaxPly + 1]), history_(2 * kHistSize * 81, 0),
+        : sh_(sh), game_(root), id_(id), buf_(new MoveBuf[kMaxPly + 1]), scratch_(new Move[2 * MAX_LEGAL_MOVES]), history_(2 * kHistSize * 81, 0),
           cont_(kKeys * kKeys, 0), counter_(kKeys, Move{-1, -1, 0, false, false}),
           corr_(2 * 81 * 81, 0), caphist_(2 * 16 * 16, 0) {
         std::memset(killers_, 0, sizeof killers_);
@@ -346,7 +346,7 @@ public:
         if (g == 0) return !check_cand && !find_mate1(tmp, nn, mm);
         if (find_mate1(tmp, nn, mm)) return false;
         game_.push_null();
-        Move t2[MAX_LEGAL_MOVES];
+        Move* t2 = scratch_.get() + MAX_LEGAL_MOVES;  // 呼ぶ側の tmp（scratch_ の前半）を使っている間なので、後半を使う
         Move m2{};
         const int n2 = (int)(game_.gen_pseudo(t2) - t2);
         const bool threat = find_mate1(t2, n2, m2);
@@ -383,6 +383,9 @@ public:
         int score[MAX_LEGAL_MOVES];
     };
     std::unique_ptr<MoveBuf[]> buf_;
+    // 再帰の前に使い終わる指し手の作業領域（2 つぶん）。negamax のローカル配列（1 つ 32KB）をスタックから外し、
+    // 1 段あたりのスタックを小さくするため。前半は RFP2 の tmp、後半は rfp2_ok の t2
+    std::unique_ptr<Move[]> scratch_;
     std::vector<int> history_;       // 履歴 [手番][履歴の添字][到達マス]（減衰つき）
     std::vector<int16_t> cont_;      // 連続履歴 [直前の手の鍵][この手の鍵]（減衰つき。§E11）
     std::vector<Move> counter_;      // カウンター手 [直前の手の鍵]（`from` が -1 なら無し）
@@ -857,7 +860,7 @@ int Worker::negamax(int depth, int alpha, int beta, int ply, bool allow_null, bo
                 }
             }
         }
-        Move tmp[MAX_LEGAL_MOVES];
+        Move* tmp = scratch_.get();  // 再帰の前に使い終わるので、スレッドごとの作業領域を使う（スタックに置かない）
         Move mm{};
         const int nn = (int)(game_.gen_pseudo(tmp) - tmp);
         // 王手になりうる手があり、相手の玉の逃げ道が少なければ、詰みの筋の可能性があるので使わない

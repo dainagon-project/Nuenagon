@@ -39,6 +39,17 @@ else()
   target_compile_definitions(nuenagon PRIVATE NUENAGON_SIMD_AVX2=0)
 endif()
 
+# Windows のスタック（予約）を 64MB にする。Windows は exe に書いた大きさ（既定は MSVC 1MB、MinGW 2MB）を、
+# メインのスレッドと、大きさを指定せずに作るスレッド（std::thread、探索のスレッドプール）の両方に使う。
+# 探索の 1 段あたりのスタックは小さくしてあるので、これは保険（Linux はスレッドも 8MB が既定なので変えない）
+if(WIN32)
+  if(MSVC)
+    target_link_options(nuenagon PRIVATE /STACK:67108864)
+  else()
+    target_link_options(nuenagon PRIVATE -Wl,--stack,67108864)
+  endif()
+endif()
+
 if(MSVC)
   target_compile_options(nuenagon PRIVATE /utf-8 /W3)
 else()
